@@ -2,5 +2,5 @@ namespace Sonr.App;
 
 public static class BuildInfo
 {
-    public const string GreekName = "Épsilon";
+    public const string GreekName = "Zeta";
 }

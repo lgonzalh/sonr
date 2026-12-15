@@ -127,7 +127,7 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
-        Assert.EndsWith("Build Épsilon", info.Version);
+        Assert.EndsWith("Build Zeta", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
         Assert.Contains("Whisper large-v3-turbo", info.TechStack);
@@ -185,6 +185,11 @@ public sealed class CoreTests
                     Assert.Equal(0, (int)GetField(form, name)!.GetType().GetProperty("Value")!.GetValue(GetField(form, name))!);
                 Assert.Equal("0 %", ((Label)GetField(form, "_stagePercent")!).Text);
                 Assert.False(((Button)GetField(form, "_openFolder")!).Enabled);
+                typeof(MainForm).GetMethod("ShowAbout", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, [true]);
+                var about = (Panel)GetField(form, "_about")!;
+                Assert.False(about.AutoScroll);
+                Assert.Single(Descendants(about).Where(c => c.GetType().Name == "CircularPortrait"));
+                Assert.All(Descendants(about).OfType<ScrollableControl>(), c => Assert.False(c.AutoScroll));
                 var active = new JobRecord { SourcePath = "en-proceso.mp4", DisplayName = "en-proceso.mp4", DurationSeconds = 10, Status = JobStatus.Procesando, Stage = ProcessingStage.Diagrama };
                 var label = typeof(MainForm).GetMethod("ResultLabel", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [active]);
                 Assert.Equal("", label);

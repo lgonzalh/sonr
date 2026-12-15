@@ -26,13 +26,18 @@ internal sealed class AboutPanel : Panel
     private Control BuildText()
     {
         var content = new TableLayoutPanel { Dock = DockStyle.Fill, AutoScroll = false, ColumnCount = 1, Margin = new Padding(0, 0, 28, 0) };
-        var heading = new Panel { Height = 74, Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 3) };
-        var icon = new PictureBox { Image = EmbeddedAssets.Image("favicon.png"), Size = new Size(32, 32), Location = new Point(0, 5), SizeMode = PictureBoxSizeMode.Zoom };
+        var heading = new TableLayoutPanel { Height = 88, Dock = DockStyle.Top, ColumnCount = 1, RowCount = 2, Margin = new Padding(0, 0, 0, 3) };
+        heading.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        heading.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        var titleRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
+        var icon = new PictureBox { Image = EmbeddedAssets.Image("favicon.png"), Size = new Size(32, 32), SizeMode = PictureBoxSizeMode.Zoom, Margin = new Padding(0, 4, 10, 0) };
         var title = Caption(_info.Title, 20, FontStyle.Bold);
-        title.Location = new Point(42, 2);
+        title.Margin = new Padding(0, 1, 0, 0);
+        titleRow.Controls.AddRange([icon, title]);
         var version = Caption(_info.Version, 10, FontStyle.Regular, SystemColors.GrayText);
-        version.Location = new Point(44, 40);
-        heading.Controls.AddRange([icon, title, version]);
+        version.Margin = new Padding(44, 0, 0, 0);
+        heading.Controls.Add(titleRow, 0, 0);
+        heading.Controls.Add(version, 0, 1);
         content.Controls.Add(heading);
         content.Controls.Add(Paragraph(_info.Description, 11.5F));
         content.Controls.Add(Paragraph(_info.Focus, 11.5F));
@@ -47,7 +52,7 @@ internal sealed class AboutPanel : Panel
     private Control BuildSide()
     {
         var side = new TableLayoutPanel { Dock = DockStyle.Fill, AutoScroll = false, ColumnCount = 1, Margin = Padding.Empty };
-        var portrait = new PictureBox { Image = EmbeddedAssets.Image("luis.jpg"), Size = new Size(102, 102), SizeMode = PictureBoxSizeMode.Zoom, Margin = new Padding(0, 4, 0, 8) };
+        var portrait = new CircularPortrait { Portrait = EmbeddedAssets.Image("luis.jpg"), Size = new Size(104, 104), Margin = new Padding(0, 4, 0, 8) };
         side.Controls.Add(portrait);
         side.Controls.Add(Paragraph(_info.Author, 11F, FontStyle.Bold, top: 0, bottom: 4));
         side.Controls.Add(Paragraph("Contacto", 10F, FontStyle.Bold, top: 4, bottom: 4));
