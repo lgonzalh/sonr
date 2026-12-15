@@ -6,4 +6,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Templates\FlujoProceso.html" LogicalName="FlujoProceso.html" />
+  </ItemGroup>
+
 </Project>

@@ -100,6 +100,8 @@ public static class MeetingOutputs
         var title = E(process.Titulo);
         if (!process.EsProceso)
             return $"<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Diagrama de proceso · {title}</title><link rel=\"icon\" href=\"{favicon}\"><style>body{{font-family:Segoe UI,sans-serif;background:#f3f6fa;color:#172536;margin:0}}header{{background:#173b67;color:white;padding:28px 7%}}main{{max-width:780px;margin:38px auto;background:white;border:1px solid #cad5e1;border-radius:10px;padding:32px}}h1{{margin-top:0}}</style></head><body><header><h1>{title}</h1><p>Diagrama de proceso</p></header><main><h2>No se identificó un procedimiento</h2><p>{E(process.Motivo)}</p><p>La transcripción resume una reunión general; no se dibujaron pasos ni relaciones sin respaldo.</p></main></body></html>";
+        return ReferenceFlowHtml.Build(process, favicon);
+#pragma warning disable CS0162
         var template = """
             <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
             <title>Diagrama de proceso · __TITLE__</title><link rel="icon" href="__FAVICON__">
@@ -127,6 +129,7 @@ public static class MeetingOutputs
             </script></body></html>
             """;
         return template.Replace("__TITLE__", title).Replace("__FAVICON__", favicon).Replace("__DATA__", data);
+#pragma warning restore CS0162
     }
 
     private static void Paragraph(StringBuilder body, string text, bool heading = false)
