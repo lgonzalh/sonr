@@ -92,6 +92,21 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void Diagram_viewport_uses_the_real_number_of_business_areas()
+    {
+        var process = SampleProcess();
+        for (var i = 0; i < 5; i++)
+        {
+            if (process.Carriles.Count <= i) process.Carriles.Add(new CarrilProceso { Nombre = $"Área {i + 1}", Color = "#4472C4" });
+            if (process.Pasos.Count <= i) process.Pasos.Add(new PasoProceso { Id = $"X{i + 1}", Carril = i, Titulo = $"Acción {i + 1}", Detalle = "Detalle respaldado", Inicio = 1 + i, Fin = 2 + i });
+        }
+        var html = ReferenceFlowHtml.Build(process, "data:image/png;base64,AAAA");
+        Assert.Contains("w:TABLE.x+TABLE.w+10", html);
+        Assert.DoesNotContain("w:1435", html);
+        Assert.Contains("\"w\":2050", html);
+    }
+
+    [Fact]
     public async Task Processor_always_summarizes_and_finishes_as_ready_without_approval()
     {
         using var temp = new TempDirectory();
@@ -134,7 +149,7 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
-        Assert.EndsWith("Build Eta", info.Version);
+        Assert.EndsWith("Build Theta", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
         Assert.Contains("Whisper large-v3-turbo", info.TechStack);
