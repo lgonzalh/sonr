@@ -156,7 +156,7 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
-        Assert.EndsWith("Build Xi", info.Version);
+        Assert.EndsWith("Build Omicron", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
         Assert.Contains("Whisper large-v3-turbo", info.TechStack);
@@ -266,7 +266,6 @@ public sealed class CoreTests
                 Assert.DoesNotContain("Evitar que Windows se suspenda mientras procesa", Descendants(form).OfType<CheckBox>().Select(c => c.Text));
                 Assert.DoesNotContain(Descendants(form).OfType<Label>(), l => l.Text.StartsWith("Etapas:"));
                 Assert.False(((CheckBox)GetField(form, "_timestamps")!).Checked);
-                Assert.Equal(88, ((ListView)GetField(form, "_videoList")!).Height);
                 var optionsBox = Descendants(form).OfType<GroupBox>().Single(g => g.Text == "2. Opciones");
                 Assert.All(Descendants(optionsBox).OfType<ScrollableControl>(), c => Assert.False(c.AutoScroll));
                 Assert.Contains(Descendants(form).OfType<GroupBox>(), g => g.Text == "Validación del modelo escogido");
@@ -307,6 +306,15 @@ public sealed class CoreTests
                 var active = new JobRecord { SourcePath = "en-proceso.mp4", DisplayName = "en-proceso.mp4", DurationSeconds = 10, Status = JobStatus.Procesando, Stage = ProcessingStage.Diagrama };
                 var label = typeof(MainForm).GetMethod("ResultLabel", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [active]);
                 Assert.Equal("", label);
+                Assert.Equal("Sonr", form.Text);
+                var videoList = (ListView)GetField(form, "_videoList")!;
+                Assert.Equal(DockStyle.Fill, videoList.Dock);
+                Assert.False(videoList.Scrollable);
+                Assert.Equal(ColumnHeaderStyle.Nonclickable, videoList.HeaderStyle);
+                var validationGrid = (TableLayoutPanel)((Control)GetField(form, "_validationCurrent")!).Parent;
+                Assert.Equal(4, validationGrid.ColumnCount);
+                Assert.Equal(0, validationGrid.GetRow((Control)GetField(form, "_validationCurrent")!));
+                Assert.Equal(1, validationGrid.GetColumn((Control)GetField(form, "_validationCurrent")!));
             }
             catch (Exception ex) { failure = ex; }
         });

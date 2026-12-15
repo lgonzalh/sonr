@@ -29,7 +29,8 @@ public sealed class MainForm : Form
     private CheckBox _diagram = null!, _timestamps = null!;
     private TextBox _output = null!;
     private Label _queueSummary = null!, _activeTask = null!, _times = null!, _resultStatus = null!, _stagePercent = null!, _globalCaption = null!, _globalPercent = null!, _microLabel = null!, _microPercent = null!;
-    private ToolStripStatusLabel _event = null!, _messageStatus = null!, _engineStatus = null!, _aboutStatus = null!, _ramStatus = null!, _cpuStatus = null!;
+    private ToolStripStatusLabel _messageStatus = null!, _aboutStatus = null!, _ramStatus = null!, _cpuStatus = null!;
+    private readonly ToolTip _validationTooltip = new();
     private GreenProgressBar _stageBar = null!, _globalBar = null!, _microBar = null!;
     private GreenProgressBar _validationBar = null!;
     private Label _validationName = null!, _validationStatus = null!, _validationCurrent = null!, _validationPercent = null!;
@@ -49,7 +50,7 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "Transcriptor local de reuniones";
+        Text = "Sonr";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(1040, 740);
         Size = new Size(1100, 790);
@@ -76,7 +77,7 @@ public sealed class MainForm : Form
         UpdateMetrics();
         RestoreModelSettings();
         FormClosing += MainForm_FormClosing;
-        FormClosed += (_, _) => { _validationCts?.Cancel(); _validationCts?.Dispose(); _metricsTimer.Stop(); _metricsTimer.Dispose(); _microTimer.Stop(); _microTimer.Dispose(); _metrics.Dispose(); _paths.CleanupSession(); };
+        FormClosed += (_, _) => { _validationCts?.Cancel(); _validationCts?.Dispose(); _validationTooltip.Dispose(); _metricsTimer.Stop(); _metricsTimer.Dispose(); _microTimer.Stop(); _microTimer.Dispose(); _metrics.Dispose(); _paths.CleanupSession(); };
         DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         DragDrop += async (_, e) => await AddFilesAsync((string[])e.Data!.GetData(DataFormats.FileDrop)!);
         UpdateControls();
@@ -103,17 +104,11 @@ public sealed class MainForm : Form
     private Control BuildStatusBar()
     {
         var status = new StatusStrip { Dock = DockStyle.Fill, SizingGrip = false, BackColor = SystemColors.Control };
-        _event = new ToolStripStatusLabel("100 % local · sin conexión") { AutoSize = false, Width = 185, TextAlign = ContentAlignment.MiddleLeft };
-        _engineStatus = new ToolStripStatusLabel("Motor: Whisper large-v3-turbo · CPU") { AutoSize = false, Width = 290 };
         _ramStatus = new ToolStripStatusLabel("RAM: calculando") { AutoSize = false, Width = 175 };
         _cpuStatus = new ToolStripStatusLabel("CPU: calculando") { AutoSize = false, Width = 125 };
         _messageStatus = new ToolStripStatusLabel("") { Spring = true, TextAlign = ContentAlignment.MiddleRight };
         _aboutStatus = new ToolStripStatusLabel("ⓘ Acerca de") { IsLink = true, LinkBehavior = LinkBehavior.HoverUnderline, ToolTipText = "Acerca de Sonr", Alignment = ToolStripItemAlignment.Right };
         _aboutStatus.Click += (_, _) => ShowAbout(!_about.Visible);
-        status.Items.Add(_event);
-        status.Items.Add(new ToolStripSeparator());
-        status.Items.Add(_engineStatus);
-        status.Items.Add(new ToolStripSeparator());
         status.Items.Add(_ramStatus);
         status.Items.Add(new ToolStripSeparator());
         status.Items.Add(_cpuStatus);
@@ -126,10 +121,10 @@ public sealed class MainForm : Form
     private void BuildMainView()
     {
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1, Padding = Padding.Empty };
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 22));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 28));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 30));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 20));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 205));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 198));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 66));
         layout.Controls.Add(BuildVideos(), 0, 0);
         layout.Controls.Add(BuildOptions(), 0, 1);
         layout.Controls.Add(BuildProcess(), 0, 2);
@@ -146,13 +141,14 @@ public sealed class MainForm : Form
         _clear = Button("Limpiar lista", (_, _) => ClearList());
         _queueSummary = new Label { AutoSize = true, Margin = new Padding(20, 8, 0, 0), ForeColor = SystemColors.GrayText };
         top.Controls.AddRange([_add, _remove, _clear, _queueSummary]);
-        _videoList = new ListView { Dock = DockStyle.Top, Height = 88, View = View.Details, FullRowSelect = true, HideSelection = false, AllowDrop = true, Font = new Font("Segoe UI", 8.25F) };
+        _videoList = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, AllowDrop = true, Font = new Font("Segoe UI", 8.25F), Scrollable = false, HeaderStyle = ColumnHeaderStyle.Nonclickable };
         _videoList.Columns.Add("#", 36);
         _videoList.Columns.Add("Archivo", 390);
         _videoList.Columns.Add("Duración", 85);
         _videoList.Columns.Add("Estado", 135);
         _videoList.Columns.Add("Avance", 80);
         _videoList.Columns.Add("Restante", 105);
+        _videoList.Resize += (_, _) => _videoList.Columns[1].Width = Math.Max(200, _videoList.ClientSize.Width - (36 + 85 + 135 + 80 + 105 + 24));
         _videoList.SelectedIndexChanged += (_, _) => UpdateControls();
         box.Controls.Add(_videoList);
         box.Controls.Add(top);
@@ -189,26 +185,27 @@ public sealed class MainForm : Form
         var checks = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = false, Margin = Padding.Empty, Padding = new Padding(8, 0, 0, 0) };
         checks.Controls.AddRange([_diagram, _timestamps]);
         host.Controls.Add(checks, 0, 1);
-        var validation = new GroupBox { Text = "Validación del modelo escogido", Dock = DockStyle.Fill, Padding = new Padding(8, 3, 8, 5) };
-        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 3 };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 270));
+        var validation = new GroupBox { Text = "Validación del modelo escogido", Dock = DockStyle.Fill, Padding = new Padding(8, 2, 8, 4) };
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2 };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
-        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        _validationName = new Label { Text = "Sin modelo", AutoEllipsis = true, Dock = DockStyle.Fill };
-        _validationStatus = new Label { Text = "Sin modelo", Anchor = AnchorStyles.Right };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 14));
+        _validationName = new Label { Text = "Sin modelo", AutoEllipsis = true, Dock = DockStyle.Fill, Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
+        _validationCurrent = new Label { Text = "Seleccione un archivo GGUF para validarlo.", AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(8, 0, 8, 0) };
+        _validationStatus = new Label { Text = "Sin modelo", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 2, 8, 0) };
+        _validationPercent = new Label { Text = "0 %", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 2, 0, 0) };
         grid.Controls.Add(_validationName, 0, 0);
-        grid.Controls.Add(_validationStatus, 1, 0);
-        _validationPercent = new Label { Text = "0 %", Anchor = AnchorStyles.Right };
-        grid.Controls.Add(_validationPercent, 2, 0);
-        _validationCurrent = new Label { Text = "Seleccione un modelo GGUF para validarlo.", AutoEllipsis = true, Dock = DockStyle.Fill };
-        grid.Controls.Add(_validationCurrent, 0, 1);
-        grid.SetColumnSpan(_validationCurrent, 3);
-        _validationBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 3) };
-        grid.Controls.Add(_validationBar, 0, 2);
-        grid.SetColumnSpan(_validationBar, 3);
+        grid.Controls.Add(_validationCurrent, 1, 0);
+        grid.Controls.Add(_validationStatus, 2, 0);
+        grid.Controls.Add(_validationPercent, 3, 0);
+        _validationTooltip.SetToolTip(_validationCurrent, _validationCurrent.Text);
+        _validationTooltip.SetToolTip(_validationName, _validationName.Text);
+        _validationBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2), Height = 10 };
+        grid.Controls.Add(_validationBar, 0, 1);
+        grid.SetColumnSpan(_validationBar, 4);
         validation.Controls.Add(grid);
         host.Controls.Add(validation, 0, 2);
         box.Controls.Add(host);
@@ -433,9 +430,9 @@ public sealed class MainForm : Form
                 _validationCertificate = null;
                 _validationName.Text = models.Count == 0 ? "Sin modelo" : "Seleccione un modelo";
                 _validationStatus.Text = "Pendiente";
-                _validationCurrent.Text = models.Count == 0
+                SetValidationMessage(models.Count == 0
                     ? "Descargue externamente un archivo GGUF y pulse Elegir carpeta…."
-                    : "Seleccione uno de los modelos encontrados.";
+                    : "Seleccione uno de los archivos encontrados.");
                 _validationBar.Indeterminate = false; _validationBar.Value = 0;
                 _validationPercent.Text = "0 %";
             }
@@ -484,7 +481,7 @@ public sealed class MainForm : Form
         _llmAnalyzer.SetModelPath(path);
         _validationName.Text = Path.GetFileName(path);
         _validationStatus.Text = "Validando";
-        _validationCurrent.Text = "Preparando validación del modelo…";
+        SetValidationMessage("Preparando validación del archivo…");
         _validationPercentValue = 0;
         _validationPercent.Text = "0 %";
         _validationBar.Value = 0;
@@ -510,7 +507,7 @@ public sealed class MainForm : Form
             if (generation != _validationGeneration) return;
             await _store.AppendLogAsync(Guid.Empty, $"Validación de modelo falló para {path}: {ex.Message}", CancellationToken.None);
             _validationStatus.Text = "No apto";
-            _validationCurrent.Text = ex.Message.Length <= 150 ? ex.Message : ex.Message[..147] + "…";
+            SetValidationMessage(ShortValidationMessage(ex.Message), ex.Message);
             _validationBar.Indeterminate = false;
             _validationBar.Value = (int)Math.Clamp(_validationPercentValue, 0, 100);
         }
@@ -525,10 +522,23 @@ public sealed class MainForm : Form
         _validationPercentValue = Math.Clamp(value.Percent, 0, 100);
         _validationName.Text = Path.GetFileName(value.ModelPath);
         _validationStatus.Text = value.Status;
-        _validationCurrent.Text = value.Message;
+        SetValidationMessage(value.Message);
         _validationPercent.Text = $"{_validationPercentValue:0} %";
         _validationBar.Value = (int)_validationPercentValue;
         _validationBar.Indeterminate = value.Indeterminate;
+    }
+
+    private void SetValidationMessage(string text, string? fullMessage = null)
+    {
+        _validationCurrent.Text = text;
+        _validationTooltip.SetToolTip(_validationCurrent, fullMessage ?? text);
+    }
+
+    private static string ShortValidationMessage(string message)
+    {
+        var first = message.Split(['\r', '\n', '.'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .FirstOrDefault() ?? "No se pudo validar el archivo.";
+        return first.Length <= 90 ? first : first[..87].TrimEnd() + "…";
     }
 
     private void ApplyVerified(string path, ModelValidationCertificate certificate)
@@ -537,7 +547,7 @@ public sealed class MainForm : Form
         _validationPercentValue = 100;
         _validationName.Text = Path.GetFileName(path);
         _validationStatus.Text = "Verificado";
-        _validationCurrent.Text = "Apto para resumen, diagrama y entregables";
+        SetValidationMessage("Apto para resumen, diagrama y entregables");
         _validationPercent.Text = "100 %";
         _validationBar.Indeterminate = false;
         _validationBar.Value = 100;
@@ -549,7 +559,7 @@ public sealed class MainForm : Form
         _validationPercentValue = 0;
         _validationName.Text = _selectedLlmPath is null ? "Sin modelo" : Path.GetFileName(_selectedLlmPath);
         _validationStatus.Text = _selectedLlmPath is null ? "Sin modelo" : "Pendiente";
-        _validationCurrent.Text = _selectedLlmPath is null ? "Seleccione un modelo GGUF." : "Se validará la compatibilidad antes de procesar.";
+        SetValidationMessage(_selectedLlmPath is null ? "Seleccione un archivo GGUF." : "Se validará la compatibilidad antes de procesar.");
         _validationPercent.Text = "0 %";
         _validationBar.Indeterminate = false;
         _validationBar.Value = 0;
@@ -558,7 +568,7 @@ public sealed class MainForm : Form
     private void MarkValidationCancelled()
     {
         _validationStatus.Text = "Cancelada";
-        _validationCurrent.Text = "La validación se canceló y no emitió certificado.";
+        SetValidationMessage("La validación se canceló y no emitió certificado.");
         _validationBar.Indeterminate = false;
         _validationBar.Value = (int)_validationPercentValue;
     }
@@ -590,7 +600,12 @@ public sealed class MainForm : Form
         if (_videoList.SelectedItems.Count == 0 && _jobs.Count > 0) _videoList.Items[0].Selected = true;
         _videoList.EndUpdate();
         var total = _jobs.Sum(j => j.DurationSeconds);
-        _queueSummary.Text = $"{_jobs.Count} videos · {TimeText.Clock(total)} de audio en total";
+        var capacity = _videoList.ClientSize.Height > 24
+            ? Math.Max(1, (_videoList.ClientSize.Height - 24) / Math.Max(16, _videoList.Font.Height + 5))
+            : 3;
+        _videoList.Scrollable = _jobs.Count > capacity;
+        var showing = _jobs.Count > capacity ? $" (mostrando {capacity} de {_jobs.Count})" : "";
+        _queueSummary.Text = $"{_jobs.Count} videos{showing} · {TimeText.Clock(total)} de audio en total";
         UpdateControls();
     }
 
@@ -668,7 +683,6 @@ public sealed class MainForm : Form
             job.ProgressPercent = 0;
             job.Stage = ProcessingStage.Audio;
             job.Error = null;
-            _engineStatus.Text = "Motor: Whisper large-v3-turbo · CPU";
             _started[job.Id] = DateTimeOffset.UtcNow;
             RefreshJobs(job.Id);
             try
