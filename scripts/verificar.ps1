@@ -14,6 +14,10 @@ $sourceLatest = (Get-ChildItem runtime,modelos,herramientas,worker -Recurse -Fil
 if (-not (Test-Path -LiteralPath $bundle) -or
     (Get-Item -LiteralPath $bundle).LastWriteTimeUtc -lt $sourceLatest) {
     Write-Host 'Empaquetando Whisper, llama.cpp, Python y FFmpeg…'
+    if (Test-Path -LiteralPath $bundle) {
+        $previousBundle = Join-Path $env:TEMP ('sonr-bundle-anterior-' + [Guid]::NewGuid().ToString('N') + '.zip')
+        Move-Item -LiteralPath $bundle -Destination $previousBundle
+    }
     tar.exe --options zip:compression=store -a -cf $bundle runtime modelos herramientas worker
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo crear el paquete portable.' }
 }
