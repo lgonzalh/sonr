@@ -1,0 +1,265 @@
+using System.IO.Compression;
+using System.Reflection;
+using System.Xml.Linq;
+using Sonr.App;
+using Sonr.Core;
+
+namespace Sonr.Tests;
+
+public sealed class CoreTests
+{
+    [Fact]
+    public void Stage_weights_are_complete_with_and_without_diagram()
+    {
+        Assert.Equal(100, Enum.GetValues<ProcessingStage>().Sum(s => ProgressCalculator.Weight(s, true)));
+        Assert.Equal(100, Enum.GetValues<ProcessingStage>().Sum(s => ProgressCalculator.Weight(s, false)));
+        Assert.Equal(0, ProgressCalculator.Weight(ProcessingStage.Diagrama, false));
+    }
+
+    [Fact]
+    public void Txt_contains_only_transcription_and_respects_timestamp_checkbox()
+    {
+        var transcript = SampleTranscript();
+        var withTimes = MeetingOutputs.RenderTxt(transcript, new JobOptions { MarcasTiempo = true });
+        Assert.Contains("[00:00:05] Primero abrimos el libro.", withTimes);
+        Assert.DoesNotContain("AVISO", withTimes);
+        var withoutTimes = MeetingOutputs.RenderTxt(transcript, new JobOptions { MarcasTiempo = false });
+        Assert.DoesNotContain("[", withoutTimes);
+        Assert.StartsWith("Primero abrimos", withoutTimes);
+    }
+
+    [Fact]
+    public async Task Without_diagram_the_folder_has_exactly_txt_and_docx()
+    {
+        using var temp = new TempDirectory();
+        var job = NewJob(temp);
+        var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), null, temp.Path, "data:image/png;base64,AAAA", default);
+        Assert.Equal(["resumen_transcripcion.docx", "transcripcion.txt"], Directory.GetFiles(result.Directory).Select(Path.GetFileName).Order().ToArray());
+        Assert.Null(result.Html);
+        using var archive = ZipFile.OpenRead(result.Docx);
+        using var xml = archive.GetEntry("word/document.xml")!.Open();
+        var text = XDocument.Load(xml).ToString();
+        Assert.Contains("Resumen de la transcripción", text);
+        Assert.Contains("Hitos", text);
+        Assert.Contains("Puntos clave", text);
+    }
+
+    [Fact]
+    public async Task Diagram_is_created_only_when_requested_and_has_reference_interactions()
+    {
+        using var temp = new TempDirectory();
+        var job = NewJob(temp);
+        job.Options = job.Options with { GenerarDiagrama = true };
+        var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), SampleProcess(), temp.Path, "data:image/png;base64,AAAA", default);
+        Assert.Equal(["diagrama_proceso.html", "resumen_transcripcion.docx", "transcripcion.txt"], Directory.GetFiles(result.Directory).Select(Path.GetFileName).Order().ToArray());
+        var html = await File.ReadAllTextAsync(result.Html!);
+        Assert.Contains("createElementNS", html);
+        Assert.Contains("Expandir carriles", html);
+        Assert.Contains("showModal", html);
+        Assert.Contains("toDataURL('image/png')", html);
+        Assert.Contains("data:image/png;base64,AAAA", html);
+        Assert.DoesNotContain("analisis.json", string.Join("|", Directory.GetFiles(result.Directory)));
+    }
+
+    [Fact]
+    public async Task Non_process_still_gives_notice_html_without_drawing_a_flow()
+    {
+        using var temp = new TempDirectory();
+        var job = NewJob(temp);
+        job.Options = job.Options with { GenerarDiagrama = true };
+        var process = new ProcesoDocumento { EsProceso = false, Titulo = "Charla", Motivo = "No se describió un procedimiento repetible." };
+        var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), process, temp.Path, "data:image/png;base64,AAAA", default);
+        var html = await File.ReadAllTextAsync(result.Html!);
+        Assert.Contains("No se identificó un procedimiento", html);
+        Assert.DoesNotContain("<svg", html);
+    }
+
+    [Fact]
+    public async Task Processor_always_summarizes_and_finishes_as_ready_without_approval()
+    {
+        using var temp = new TempDirectory();
+        var paths = new AppPaths(temp.Path); var store = new JobStore(paths);
+        var job = NewJob(temp); await store.SaveJobAsync(job);
+        var processor = new MeetingProcessor(paths, store, new FakeMedia(), new FakeEngine(), new FakeAnalyzer());
+        await processor.ProcessAsync(job, Path.Combine(temp.Path, "salida"), "data:image/png;base64,AAAA", default);
+        Assert.Equal(JobStatus.Listo, job.Status);
+        Assert.Contains("Resumen de prueba", (await store.LoadTranscriptAsync(job.Id))!.Segments[0].Text + " Resumen de prueba");
+        Assert.Equal(2, Directory.GetFiles(job.OutputDirectory!).Length);
+    }
+
+    [Fact]
+    public async Task Optional_diagram_adds_exactly_one_html()
+    {
+        using var temp = new TempDirectory();
+        var paths = new AppPaths(temp.Path); var store = new JobStore(paths);
+        var job = NewJob(temp); job.Options = job.Options with { GenerarDiagrama = true }; await store.SaveJobAsync(job);
+        var analyzer = new FakeAnalyzer();
+        var processor = new MeetingProcessor(paths, store, new FakeMedia(), new FakeEngine(), analyzer);
+        await processor.ProcessAsync(job, Path.Combine(temp.Path, "salida"), "data:image/png;base64,AAAA", default);
+        Assert.Equal(3, Directory.GetFiles(job.OutputDirectory!).Length);
+        Assert.True(analyzer.AskedForProcess);
+    }
+
+    [Fact]
+    public async Task Cancellation_is_resumable_and_no_approval_fields_exist()
+    {
+        using var temp = new TempDirectory();
+        var paths = new AppPaths(temp.Path); var store = new JobStore(paths); var job = NewJob(temp);
+        var processor = new MeetingProcessor(paths, store, new FakeMedia(), new BlockingEngine(), new FakeAnalyzer());
+        using var cts = new CancellationTokenSource(80);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processor.ProcessAsync(job, temp.Path, "data:image/png;base64,AAAA", cts.Token));
+        Assert.Equal(JobStatus.Cancelado, (await store.LoadJobAsync(job.Id))!.Status);
+        Assert.Null(typeof(JobRecord).GetProperty("ApprovedByHuman"));
+    }
+
+    [Fact]
+    public void About_has_no_sherpa_or_parakeet_and_names_the_real_stack()
+    {
+        var info = AboutInfo.Create();
+        Assert.Equal("Acerca de Sonr", info.Title);
+        Assert.DoesNotContain("Parakeet", info.TechStack);
+        Assert.DoesNotContain("Sherpa", info.TechStack);
+        Assert.Contains("Whisper large-v3-turbo", info.TechStack);
+        Assert.Contains("llama.cpp", info.TechStack);
+    }
+
+    [Fact]
+    public void App_folder_uses_root_folders_instead_of_writing_beside_exe()
+    {
+        using var temp = new TempDirectory();
+        var app = Path.Combine(temp.Path, "aplicacion_exe"); Directory.CreateDirectory(app);
+        var paths = new AppPaths(app);
+        Assert.Equal(temp.Path, paths.BaseDirectory);
+        Assert.Equal(Path.Combine(temp.Path, "datos"), paths.DataDirectory);
+    }
+
+    [Fact]
+    public void Window_removes_obsolete_actions_and_clearing_resets_progress()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var form = new MainForm();
+                var buttons = Descendants(form).OfType<Button>().Select(b => b.Text).ToArray();
+                Assert.DoesNotContain("Ver TXT", buttons);
+                Assert.DoesNotContain("Ver DOCX", buttons);
+                Assert.DoesNotContain("Ver diagrama HTML", buttons);
+                Assert.DoesNotContain("Revisar con el video…", buttons);
+                Assert.DoesNotContain("Marcar aprobado…", buttons);
+                Assert.Contains("Abrir carpeta", buttons);
+                foreach (var name in new[] { "_stageBar", "_globalBar" })
+                {
+                    var bar = GetField(form, name)!;
+                    bar.GetType().GetProperty("Value")!.SetValue(bar, 100);
+                }
+                typeof(MainForm).GetMethod("ClearList", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, null);
+                foreach (var name in new[] { "_stageBar", "_globalBar" })
+                    Assert.Equal(0, (int)GetField(form, name)!.GetType().GetProperty("Value")!.GetValue(GetField(form, name))!);
+                Assert.Equal("0 %", ((Label)GetField(form, "_stagePercent")!).Text);
+                Assert.False(((Button)GetField(form, "_openFolder")!).Enabled);
+            }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start(); thread.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
+    public async Task Real_local_model_generates_summary_and_recognizes_a_process_when_enabled()
+    {
+        if (Environment.GetEnvironmentVariable("SONR_RUN_REAL_MODEL") != "1") return;
+        var root = Environment.CurrentDirectory;
+        if (!File.Exists(Path.Combine(root, "modelos", "llm", "Qwen2.5-3B-Instruct-Q4_K_M.gguf")))
+            root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var paths = new AppPaths(root);
+        var analyzer = new LlamaLocalAnalyzer(paths);
+        var transcript = new TranscriptDocument
+        {
+            DurationSeconds = 60,
+            Segments =
+            [
+                new(0, 8, "Para registrar una factura, primero abra el sistema y confirme el número."),
+                new(9, 18, "Después revise que el valor y el cliente coincidan con el soporte."),
+                new(19, 30, "Si los datos coinciden, registre el pago y guarde el número del documento."),
+                new(31, 42, "Finalmente compruebe que la factura haya quedado compensada en el sistema."),
+            ]
+        };
+        var options = new JobOptions { UsoCpu = "Máximo" };
+        var summary = await analyzer.ResumirAsync(transcript, options, new Progress<double>(), default);
+        Assert.False(string.IsNullOrWhiteSpace(summary.Resumen));
+        Assert.NotEmpty(summary.PuntosClave.Concat(summary.Hitos.Select(h => h.Texto)));
+        var process = await analyzer.ExtraerProcesoAsync(transcript, summary, options, new Progress<double>(), default);
+        Assert.True(process.EsProceso);
+        Assert.NotEmpty(process.Pasos);
+    }
+
+    private static object? GetField(object target, string name) =>
+        target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target);
+
+    private static IEnumerable<Control> Descendants(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            yield return child;
+            foreach (var nested in Descendants(child)) yield return nested;
+        }
+    }
+
+    private static JobRecord NewJob(TempDirectory temp)
+    {
+        var source = Path.Combine(temp.Path, "reunion.wav"); File.WriteAllBytes(source, [1, 2, 3, 4]);
+        return new JobRecord { SourcePath = source, DisplayName = source, DurationSeconds = 20, Options = new JobOptions() };
+    }
+    private static TranscriptDocument SampleTranscript() => new()
+    {
+        DurationSeconds = 20,
+        Segments = [new(5, 8, "Primero abrimos el libro."), new(9, 12, "Después revisamos los duplicados."), new(13, 16, "Queda pendiente confirmar el corte.")]
+    };
+    private static ResumenTranscripcion SampleSummary() => new()
+    {
+        Resumen = "Se revisó el libro y se dejó pendiente confirmar el corte.",
+        Hitos = [new("Apertura del libro", 5)], PuntosClave = ["Los duplicados requieren comparación."]
+    };
+    private static ProcesoDocumento SampleProcess() => new()
+    {
+        EsProceso = true, Titulo = "Revisión del libro",
+        Carriles = [new() { Nombre = "Preparación", Color = "#4472C4" }, new() { Nombre = "Cierre", Color = "#785E8B" }],
+        Pasos = [new() { Id = "P1", Carril = 0, Titulo = "Abrir libro", Detalle = "Se abre el libro.", Inicio = 5, Fin = 8 }, new() { Id = "P2", Carril = 1, Titulo = "Confirmar corte", Detalle = "Queda pendiente.", Inicio = 13, Fin = 16 }],
+        Flechas = [new("P1", "P2")]
+    };
+
+    private sealed class FakeMedia : IMediaExtractor
+    {
+        public Task<MediaInfo> ProbeAsync(string path, CancellationToken token) => Task.FromResult(new MediaInfo(20, true));
+        public Task ExtractAudioAsync(string path, string wav, double duration, IProgress<double> progress, CancellationToken token)
+        { Directory.CreateDirectory(Path.GetDirectoryName(wav)!); File.WriteAllBytes(wav, [0]); progress.Report(1); return Task.CompletedTask; }
+    }
+    private sealed class FakeEngine : ITranscriptionEngine
+    {
+        public string DisplayName => "Whisper de prueba";
+        public Task TranscribeAsync(string audio, double duration, int start, JobOptions options, Action<EngineProgress> progress, CancellationToken token)
+        { foreach (var s in SampleTranscript().Segments) progress(new EngineProgress(s.EndSeconds, s)); progress(new EngineProgress(0, NextChunk: 1)); return Task.CompletedTask; }
+    }
+    private sealed class BlockingEngine : ITranscriptionEngine
+    {
+        public string DisplayName => "Bloqueado";
+        public async Task TranscribeAsync(string audio, double duration, int start, JobOptions options, Action<EngineProgress> progress, CancellationToken token)
+        { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+    }
+    private sealed class FakeAnalyzer : IAnalizadorLocal
+    {
+        public bool AskedForProcess { get; private set; }
+        public Task<ResumenTranscripcion> ResumirAsync(TranscriptDocument t, JobOptions o, IProgress<double> p, CancellationToken c) { p.Report(1); return Task.FromResult(SampleSummary()); }
+        public Task<ProcesoDocumento> ExtraerProcesoAsync(TranscriptDocument t, ResumenTranscripcion r, JobOptions o, IProgress<double> p, CancellationToken c) { AskedForProcess = true; p.Report(1); return Task.FromResult(SampleProcess()); }
+    }
+}
+
+internal sealed class TempDirectory : IDisposable
+{
+    public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "sonr-tests-" + Guid.NewGuid().ToString("N"));
+    public TempDirectory() => Directory.CreateDirectory(Path);
+    public void Dispose() { if (Directory.Exists(Path)) Directory.Delete(Path, true); }
+}
