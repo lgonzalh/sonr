@@ -13,7 +13,7 @@ public sealed record JobOptions
     public string Perfil { get; init; } = "Máxima fidelidad (Whisper large-v3-turbo)";
     public string Idioma { get; init; } = "es";
     public string UsoCpu { get; init; } = "Normal";
-    public bool MarcasTiempo { get; init; } = true;
+    public bool MarcasTiempo { get; init; }
     public bool GenerarDiagrama { get; init; }
     public bool EvitarSuspension { get; init; } = true;
 }

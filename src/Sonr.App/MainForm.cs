@@ -148,7 +148,7 @@ public sealed class MainForm : Form
         _output = new TextBox { Width = 280, Text = _paths.DefaultOutputDirectory };
         var browse = Button("Examinar…", (_, _) => ChooseOutput());
         _diagram = new CheckBox { Text = "Diagrama de proceso", AutoSize = true, Checked = false, Margin = new Padding(8, 6, 4, 0) };
-        _timestamps = new CheckBox { Text = "Marcas de tiempo", AutoSize = true, Checked = true, Margin = new Padding(12, 6, 4, 0) };
+        _timestamps = new CheckBox { Text = "Marcas de tiempo", AutoSize = true, Checked = false, Margin = new Padding(12, 6, 4, 0) };
         flow.Controls.Add(Field("Perfil", _profile));
         flow.Controls.Add(Field("Idioma", _language));
         flow.Controls.Add(Field("Carpeta de salida", _output, browse));

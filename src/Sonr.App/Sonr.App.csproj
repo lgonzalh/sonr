@@ -15,7 +15,7 @@
     <ApplicationIcon>..\..\assets\sonr.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <Version>0.1.0</Version>
-    <InformationalVersion>0.1.0-zeta</InformationalVersion>
+    <InformationalVersion>0.1.0-eta</InformationalVersion>
     <Authors>Luis Gonzalez</Authors>
     <Product>Sonr</Product>
     <Description>Transcripción y documentación local de reuniones.</Description>

@@ -49,6 +49,13 @@ public sealed class CoreTests
         Assert.Contains("Resumen de la transcripción", text);
         Assert.Contains("Hitos", text);
         Assert.Contains("Puntos clave", text);
+        Assert.DoesNotContain("00:00:05", text);
+        job.Options = job.Options with { MarcasTiempo = true };
+        job.Id = Guid.NewGuid();
+        var withTimes = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), null, temp.Path, "data:image/png;base64,AAAA", default);
+        using var timedArchive = ZipFile.OpenRead(withTimes.Docx);
+        using var timedXml = timedArchive.GetEntry("word/document.xml")!.Open();
+        Assert.Contains("00:00:05", XDocument.Load(timedXml).ToString());
     }
 
     [Fact]
@@ -127,7 +134,7 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
-        Assert.EndsWith("Build Zeta", info.Version);
+        Assert.EndsWith("Build Eta", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
         Assert.Contains("Whisper large-v3-turbo", info.TechStack);
@@ -175,6 +182,7 @@ public sealed class CoreTests
                 Assert.DoesNotContain("Uso de CPU", Descendants(form).OfType<Label>().Select(l => l.Text));
                 Assert.DoesNotContain("Evitar que Windows se suspenda mientras procesa", Descendants(form).OfType<CheckBox>().Select(c => c.Text));
                 Assert.DoesNotContain(Descendants(form).OfType<Label>(), l => l.Text.StartsWith("Etapas:"));
+                Assert.False(((CheckBox)GetField(form, "_timestamps")!).Checked);
                 foreach (var name in new[] { "_stageBar", "_globalBar" })
                 {
                     var bar = GetField(form, name)!;

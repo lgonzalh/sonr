@@ -85,7 +85,7 @@ public static class MeetingOutputs
             Paragraph(body, resumen.Resumen);
             Paragraph(body, "Hitos", true);
             if (resumen.Hitos.Count == 0) Paragraph(body, "No se identificaron hitos con respaldo suficiente.");
-            foreach (var item in resumen.Hitos) Paragraph(body, item.Segundo is { } s ? $"{TimeText.Clock(s)} · {item.Texto}" : item.Texto);
+            foreach (var item in resumen.Hitos) Paragraph(body, job.Options.MarcasTiempo && item.Segundo is { } s ? $"{TimeText.Clock(s)} · {item.Texto}" : item.Texto);
             Paragraph(body, "Puntos clave", true);
             if (resumen.PuntosClave.Count == 0) Paragraph(body, "No se identificaron puntos clave adicionales.");
             foreach (var item in resumen.PuntosClave) Paragraph(body, "• " + item);
