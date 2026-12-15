@@ -58,7 +58,15 @@ public sealed record ProgressSnapshot(
     double VideoPercent,
     double GlobalPercent,
     TimeSpan Elapsed,
-    TimeSpan Remaining);
+    TimeSpan Remaining,
+    MicroTaskSnapshot? MicroTask = null);
+
+public sealed record MicroTaskSnapshot(
+    long Sequence,
+    string Id,
+    string Title,
+    double? Percent,
+    bool Indeterminate);
 
 public static class TimeText
 {

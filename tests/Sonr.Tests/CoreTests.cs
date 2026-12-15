@@ -113,8 +113,15 @@ public sealed class CoreTests
         var paths = new AppPaths(temp.Path); var store = new JobStore(paths);
         var job = NewJob(temp); await store.SaveJobAsync(job);
         var processor = new MeetingProcessor(paths, store, new FakeMedia(), new FakeEngine(), new FakeAnalyzer());
+        var microTasks = new List<MicroTaskSnapshot>();
+        processor.ProgressChanged += (_, snapshot) => { if (snapshot.MicroTask is not null) microTasks.Add(snapshot.MicroTask); };
         await processor.ProcessAsync(job, Path.Combine(temp.Path, "salida"), "data:image/png;base64,AAAA", default);
         Assert.Equal(JobStatus.Listo, job.Status);
+        Assert.Contains(microTasks, m => m.Title == "Extrayendo PCM");
+        Assert.Contains(microTasks, m => m.Title == "Procesando transcripción");
+        Assert.Contains(microTasks, m => m.Title == "Generando resumen");
+        Assert.Contains(microTasks, m => m.Title == "Documentos verificados" && m.Percent == 100);
+        Assert.True(microTasks.Zip(microTasks.Skip(1)).All(pair => pair.First.Sequence < pair.Second.Sequence));
         Assert.Contains("Resumen de prueba", (await store.LoadTranscriptAsync(job.Id))!.Segments[0].Text + " Resumen de prueba");
         Assert.Equal(2, Directory.GetFiles(job.OutputDirectory!).Length);
     }
@@ -149,7 +156,7 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
-        Assert.EndsWith("Build Iota", info.Version);
+        Assert.EndsWith("Build Kappa", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
         Assert.Contains("Whisper large-v3-turbo", info.TechStack);
@@ -229,6 +236,18 @@ public sealed class CoreTests
                     Assert.Equal(0, (int)GetField(form, name)!.GetType().GetProperty("Value")!.GetValue(GetField(form, name))!);
                 Assert.Equal("0 %", ((Label)GetField(form, "_stagePercent")!).Text);
                 Assert.False(((Button)GetField(form, "_openFolder")!).Enabled);
+                var apply = typeof(MainForm).GetMethod("ApplyMicro", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                apply.Invoke(form, [new MicroTaskSnapshot(1, "audio-extract", "Extrayendo PCM", 50, false)]);
+                Assert.Equal("Subtarea actual: Extrayendo PCM", ((Label)GetField(form, "_microLabel")!).Text);
+                var microBar = GetField(form, "_microBar")!;
+                Assert.Equal(50, microBar.GetType().GetProperty("Value")!.GetValue(microBar));
+                apply.Invoke(form, [new MicroTaskSnapshot(2, "summary-generate", "Generando resumen", null, true)]);
+                Assert.True((bool)microBar.GetType().GetProperty("Indeterminate")!.GetValue(microBar)!);
+                apply.Invoke(form, [new MicroTaskSnapshot(1, "old", "Evento atrasado", 100, false)]);
+                Assert.Equal("Subtarea actual: Generando resumen", ((Label)GetField(form, "_microLabel")!).Text);
+                typeof(MainForm).GetMethod("ClearList", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, null);
+                Assert.Equal("Subtarea actual: Sin subtarea activa", ((Label)GetField(form, "_microLabel")!).Text);
+                Assert.Equal(0, microBar.GetType().GetProperty("Value")!.GetValue(microBar));
                 typeof(MainForm).GetMethod("ShowAbout", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, [true]);
                 var about = (Panel)GetField(form, "_about")!;
                 Assert.False(about.AutoScroll);

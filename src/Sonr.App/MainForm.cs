@@ -13,6 +13,7 @@ public sealed class MainForm : Form
     private readonly MeetingProcessor _processor;
     private readonly IProcessMetricsProvider _metrics = new ProcessTreeMetricsProvider();
     private readonly System.Windows.Forms.Timer _metricsTimer = new() { Interval = 1000 };
+    private readonly System.Windows.Forms.Timer _microTimer = new() { Interval = 100 };
     private readonly List<JobRecord> _jobs = [];
     private readonly Dictionary<Guid, DateTimeOffset> _started = [];
 
@@ -23,9 +24,10 @@ public sealed class MainForm : Form
     private ComboBox _profile = null!, _language = null!;
     private CheckBox _diagram = null!, _timestamps = null!;
     private TextBox _output = null!;
-    private Label _queueSummary = null!, _activeTask = null!, _times = null!, _resultStatus = null!, _stagePercent = null!, _globalCaption = null!, _globalPercent = null!;
+    private Label _queueSummary = null!, _activeTask = null!, _times = null!, _resultStatus = null!, _stagePercent = null!, _globalCaption = null!, _globalPercent = null!, _microLabel = null!, _microPercent = null!;
     private ToolStripStatusLabel _event = null!, _messageStatus = null!, _engineStatus = null!, _aboutStatus = null!, _ramStatus = null!, _cpuStatus = null!;
-    private GreenProgressBar _stageBar = null!, _globalBar = null!;
+    private GreenProgressBar _stageBar = null!, _globalBar = null!, _microBar = null!;
+    private MicroTaskSnapshot? _microSnapshot;
     private CancellationTokenSource? _cts;
     private Task? _runTask;
     private bool _pauseRequested;
@@ -53,9 +55,11 @@ public sealed class MainForm : Form
         BuildWindow();
         _metricsTimer.Tick += (_, _) => UpdateMetrics();
         _metricsTimer.Start();
+        _microTimer.Tick += (_, _) => _microBar?.AdvanceAnimation();
+        _microTimer.Start();
         UpdateMetrics();
         FormClosing += MainForm_FormClosing;
-        FormClosed += (_, _) => { _metricsTimer.Stop(); _metricsTimer.Dispose(); _metrics.Dispose(); _paths.CleanupSession(); };
+        FormClosed += (_, _) => { _metricsTimer.Stop(); _metricsTimer.Dispose(); _microTimer.Stop(); _microTimer.Dispose(); _metrics.Dispose(); _paths.CleanupSession(); };
         DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         DragDrop += async (_, e) => await AddFilesAsync((string[])e.Data!.GetData(DataFormats.FileDrop)!);
         UpdateControls();
@@ -170,7 +174,7 @@ public sealed class MainForm : Form
         _cancel = ProcessButton("Cancelar", (_, _) => CancelWork());
         buttons.Controls.AddRange([_start, _pause, _cancel]);
         host.Controls.Add(buttons, 0, 0);
-        var bars = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, ColumnCount = 3, Padding = new Padding(0, 0, 4, 0) };
+        var bars = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 7, ColumnCount = 3, Padding = new Padding(0, 0, 4, 0) };
         bars.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         bars.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
         bars.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 3));
@@ -178,23 +182,32 @@ public sealed class MainForm : Form
         bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
         bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
         bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
         bars.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        _microLabel = new Label { Text = "Subtarea actual: —", AutoSize = true, ForeColor = SystemColors.ControlText };
+        _microBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
+        _microPercent = new Label { Text = "—", AutoSize = true, Margin = new Padding(18, 5, 0, 0) };
+        bars.Controls.Add(_microLabel, 0, 0);
+        bars.SetColumnSpan(_microLabel, 2);
+        bars.Controls.Add(_microBar, 0, 1);
+        bars.Controls.Add(_microPercent, 1, 1);
         _activeTask = new Label { Text = "Tarea actual: —", AutoSize = true, ForeColor = SystemColors.ControlText };
         _stageBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
         _stagePercent = new Label { Text = "—", AutoSize = true, Margin = new Padding(18, 5, 0, 0) };
-        bars.Controls.Add(_activeTask, 0, 0);
+        bars.Controls.Add(_activeTask, 0, 2);
         bars.SetColumnSpan(_activeTask, 2);
-        bars.Controls.Add(_stageBar, 0, 1);
-        bars.Controls.Add(_stagePercent, 1, 1);
+        bars.Controls.Add(_stageBar, 0, 3);
+        bars.Controls.Add(_stagePercent, 1, 3);
         _globalCaption = new Label { Text = "Progreso global: —", AutoSize = true };
-        bars.Controls.Add(_globalCaption, 0, 2);
+        bars.Controls.Add(_globalCaption, 0, 4);
         bars.SetColumnSpan(_globalCaption, 2);
         _globalBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
         _globalPercent = new Label { Text = "—", AutoSize = true, Margin = new Padding(18, 5, 0, 0) };
-        bars.Controls.Add(_globalBar, 0, 3);
-        bars.Controls.Add(_globalPercent, 1, 3);
+        bars.Controls.Add(_globalBar, 0, 5);
+        bars.Controls.Add(_globalPercent, 1, 5);
         _times = new Label { Text = "Transcurrido — · Restante ≈ — · Fin estimado — · Velocidad —", AutoSize = true, Margin = new Padding(0, 4, 0, 0), ForeColor = SystemColors.ControlText };
-        bars.Controls.Add(_times, 0, 4);
+        bars.Controls.Add(_times, 0, 6);
         bars.SetColumnSpan(_times, 2);
         host.Controls.Add(bars, 1, 0);
         box.Controls.Add(host);
@@ -314,6 +327,7 @@ public sealed class MainForm : Form
         _times.Text = "Transcurrido — · Restante ≈ — · Fin estimado — · Velocidad —";
         _resultStatus.Text = "Seleccione un video";
         _messageStatus.Text = "Lista limpia; los resultados guardados no se borraron";
+        ResetMicro("Sin subtarea activa");
         UpdateMetrics();
     }
 
@@ -393,6 +407,7 @@ public sealed class MainForm : Form
             _cts?.Dispose();
             _cts = null;
             RestoreSleep();
+            if (next.Status == JobStatus.Listo) ResetMicro("Sin subtarea activa");
             RefreshJobs(next.Id);
         }
     }
@@ -429,6 +444,9 @@ public sealed class MainForm : Form
             {
                 job.Status = _pauseRequested ? JobStatus.Pausado : JobStatus.Cancelado;
                 await _store.SaveJobAsync(job);
+                _microLabel.Text = _pauseRequested ? "Subtarea actual: En pausa" : "Subtarea actual: Cancelado";
+                _microBar.Indeterminate = false;
+                if (!_pauseRequested) _microBar.Value = 0;
                 _messageStatus.Text = _pauseRequested ? "Pausado; punto de control guardado" : "Cancelado; puede reanudarse";
                 break;
             }
@@ -447,6 +465,8 @@ public sealed class MainForm : Form
         if (_runTask is null) return;
         _pauseRequested = true;
         _cts?.Cancel();
+        _microLabel.Text = "Subtarea actual: En pausa";
+        _microBar.Indeterminate = false;
         if (_runTask is not null) { try { await _runTask; } catch { } }
     }
 
@@ -455,12 +475,17 @@ public sealed class MainForm : Form
         if (_runTask is null) return;
         _pauseRequested = false;
         _cts?.Cancel();
+        _microLabel.Text = "Subtarea actual: Cancelado";
+        _microBar.Indeterminate = false;
+        _microBar.Value = 0;
+        _microPercent.Text = "—";
         _messageStatus.Text = "Cancelación solicitada; se conservará lo transcrito";
     }
 
     private void UpdateProgress(ProgressSnapshot snapshot)
     {
         if (InvokeRequired) { BeginInvoke(() => UpdateProgress(snapshot)); return; }
+        if (snapshot.MicroTask is not null) ApplyMicro(snapshot.MicroTask);
         var stageName = snapshot.Stage switch
         {
             ProcessingStage.Audio => "Audio",
@@ -488,6 +513,35 @@ public sealed class MainForm : Form
             _times.Text = $"Transcurrido {TimeText.Clock(elapsed.TotalSeconds)} · Restante ≈ {TimeText.Duration(remaining)} · Fin estimado {end} · Velocidad {speed:0.0}× tiempo real";
         }
         RefreshJobs(job?.Id);
+    }
+
+    private void ApplyMicro(MicroTaskSnapshot micro)
+    {
+        if (_microSnapshot is not null && micro.Sequence < _microSnapshot.Sequence) return;
+        var changed = _microSnapshot?.Id != micro.Id;
+        _microSnapshot = micro;
+        _microLabel.Text = "Subtarea actual: " + micro.Title;
+        _microBar.Indeterminate = micro.Indeterminate;
+        if (micro.Indeterminate)
+        {
+            _microBar.Value = 0;
+            _microPercent.Text = "…";
+        }
+        else
+        {
+            var value = micro.Percent is { } percent ? (int)Math.Clamp(percent, 0, 100) : changed ? 0 : _microBar.Value;
+            _microBar.Value = value;
+            _microPercent.Text = micro.Percent is null && (micro.Id is "cancelled" or "error") ? "—" : $"{value} %";
+        }
+    }
+
+    private void ResetMicro(string title)
+    {
+        _microSnapshot = null;
+        _microBar.Indeterminate = false;
+        _microBar.Value = 0;
+        _microLabel.Text = "Subtarea actual: " + title;
+        _microPercent.Text = "0 %";
     }
 
     private static TimeSpan EstimateRemainingTotal(IEnumerable<(double Percent, double DurationSeconds)> queue, double speed)
