@@ -1,0 +1,579 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Sonr.Core;
+
+namespace Sonr.App;
+
+public sealed class MainForm : Form
+{
+    private readonly AppPaths _paths = new();
+    private readonly JobStore _store;
+    private readonly FfmpegExtractor _extractor;
+    private readonly MediaTools _tools;
+    private readonly MeetingProcessor _processor;
+    private readonly List<JobRecord> _jobs = [];
+    private readonly Dictionary<Guid, DateTimeOffset> _started = [];
+
+    private Panel _mainView = null!, _about = null!;
+    private ListView _videoList = null!;
+    private Button _add = null!, _remove = null!, _clear = null!, _start = null!, _pause = null!, _cancel = null!;
+    private Button _openFolder = null!;
+    private ComboBox _profile = null!, _language = null!, _cpu = null!;
+    private CheckBox _diagram = null!, _timestamps = null!, _sleep = null!;
+    private TextBox _output = null!;
+    private Label _queueSummary = null!, _activeTask = null!, _times = null!, _resultStatus = null!, _stagePath = null!, _stagePercent = null!, _globalCaption = null!, _globalPercent = null!;
+    private ToolStripStatusLabel _event = null!, _messageStatus = null!, _engineStatus = null!, _aboutStatus = null!, _ramStatus = null!, _cpuStatus = null!;
+    private GreenProgressBar _stageBar = null!, _globalBar = null!;
+    private CancellationTokenSource? _cts;
+    private Task? _runTask;
+    private bool _pauseRequested;
+    private bool _allowClose;
+    private bool _sleepBlocked;
+
+    public MainForm()
+    {
+        Text = "Transcriptor local de reuniones";
+        StartPosition = FormStartPosition.CenterScreen;
+        MinimumSize = new Size(960, 640);
+        Size = new Size(1340, 896);
+        Font = new Font("Segoe UI", 9F);
+        BackColor = SystemColors.Control;
+        AllowDrop = true;
+        try { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!); } catch { }
+
+        _paths.EnsureCreated();
+        _store = new JobStore(_paths);
+        _tools = new MediaTools(_paths);
+        _extractor = new FfmpegExtractor(_tools);
+        _processor = new MeetingProcessor(_paths, _store, _extractor, new LocalWhisperEngine(_tools), new LlamaLocalAnalyzer(_paths));
+        _processor.ProgressChanged += (_, snapshot) => UpdateProgress(snapshot);
+
+        BuildWindow();
+        Load += async (_, _) => await RestoreJobsAsync();
+        FormClosing += MainForm_FormClosing;
+        DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
+        DragDrop += async (_, e) => await AddFilesAsync((string[])e.Data!.GetData(DataFormats.FileDrop)!);
+        UpdateControls();
+    }
+
+    private void BuildWindow()
+    {
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1, Margin = Padding.Empty, Padding = Padding.Empty };
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+
+        var content = new Panel { Dock = DockStyle.Fill };
+        _mainView = new Panel { Dock = DockStyle.Fill, Padding = new Padding(7, 6, 7, 5) };
+        _about = new AboutPanel(OpenExternal) { Dock = DockStyle.Fill, Visible = false };
+        ((AboutPanel)_about).BackRequested += (_, _) => ShowAbout(false);
+        content.Controls.Add(_mainView);
+        content.Controls.Add(_about);
+        root.Controls.Add(content, 0, 0);
+        root.Controls.Add(BuildStatusBar(), 0, 1);
+        Controls.Add(root);
+        BuildMainView();
+    }
+
+    private Control BuildStatusBar()
+    {
+        var status = new StatusStrip { Dock = DockStyle.Fill, SizingGrip = false, BackColor = SystemColors.Control };
+        _event = new ToolStripStatusLabel("100 % local · sin conexión") { AutoSize = false, Width = 185, TextAlign = ContentAlignment.MiddleLeft };
+        _engineStatus = new ToolStripStatusLabel("Motor: Whisper large-v3-turbo · CPU") { AutoSize = false, Width = 290 };
+        _ramStatus = new ToolStripStatusLabel("RAM: —") { AutoSize = false, Width = 95 };
+        _cpuStatus = new ToolStripStatusLabel("CPU: —") { AutoSize = false, Width = 90 };
+        _messageStatus = new ToolStripStatusLabel("") { Spring = true, TextAlign = ContentAlignment.MiddleRight };
+        _aboutStatus = new ToolStripStatusLabel("ⓘ Acerca de") { IsLink = true, LinkBehavior = LinkBehavior.HoverUnderline, ToolTipText = "Acerca de Sonr", Alignment = ToolStripItemAlignment.Right };
+        _aboutStatus.Click += (_, _) => ShowAbout(!_about.Visible);
+        status.Items.Add(_event);
+        status.Items.Add(new ToolStripSeparator());
+        status.Items.Add(_engineStatus);
+        status.Items.Add(new ToolStripSeparator());
+        status.Items.Add(_ramStatus);
+        status.Items.Add(new ToolStripSeparator());
+        status.Items.Add(_cpuStatus);
+        status.Items.Add(new ToolStripSeparator());
+        status.Items.Add(_messageStatus);
+        status.Items.Add(_aboutStatus);
+        return status;
+    }
+
+    private void BuildMainView()
+    {
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1, Padding = Padding.Empty };
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 35));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 19));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 27));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 15));
+        layout.Controls.Add(BuildVideos(), 0, 0);
+        layout.Controls.Add(BuildOptions(), 0, 1);
+        layout.Controls.Add(BuildProcess(), 0, 2);
+        layout.Controls.Add(BuildResults(), 0, 3);
+        _mainView.Controls.Add(layout);
+    }
+
+    private Control BuildVideos()
+    {
+        var box = new GroupBox { Text = "1. Videos", Dock = DockStyle.Fill, Padding = new Padding(8) };
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 36, WrapContents = false };
+        _add = Button("Agregar videos…", (_, _) => ChooseVideos());
+        _remove = Button("Quitar", async (_, _) => await RemoveSelectedAsync());
+        _clear = Button("Limpiar lista", (_, _) => ClearList());
+        _queueSummary = new Label { AutoSize = true, Margin = new Padding(20, 8, 0, 0), ForeColor = SystemColors.GrayText };
+        top.Controls.AddRange([_add, _remove, _clear, _queueSummary]);
+        _videoList = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, AllowDrop = true };
+        _videoList.Columns.Add("#", 36);
+        _videoList.Columns.Add("Archivo", 390);
+        _videoList.Columns.Add("Duración", 85);
+        _videoList.Columns.Add("Estado", 135);
+        _videoList.Columns.Add("Avance", 80);
+        _videoList.Columns.Add("Restante", 105);
+        _videoList.SelectedIndexChanged += (_, _) => UpdateControls();
+        box.Controls.Add(_videoList);
+        box.Controls.Add(top);
+        return box;
+    }
+
+    private Control BuildOptions()
+    {
+        var box = new GroupBox { Text = "2. Opciones", Dock = DockStyle.Fill, Padding = new Padding(8) };
+        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoScroll = true };
+        _profile = Combo(["Máxima fidelidad (Whisper large-v3-turbo)"], 285);
+        _language = Combo(["Español", "Detección automática"], 155);
+        _cpu = Combo(["Suave", "Normal", "Máximo"], 100);
+        _cpu.SelectedIndex = 1;
+        _output = new TextBox { Width = 280, Text = _paths.DefaultOutputDirectory };
+        var browse = Button("Examinar…", (_, _) => ChooseOutput());
+        _diagram = new CheckBox { Text = "Diagrama de proceso", AutoSize = true, Checked = false, Margin = new Padding(8, 6, 4, 0) };
+        _timestamps = new CheckBox { Text = "Marcas de tiempo", AutoSize = true, Checked = true, Margin = new Padding(12, 6, 4, 0) };
+        _sleep = new CheckBox { Text = "Evitar que Windows se suspenda mientras procesa", AutoSize = true, Checked = true, Margin = new Padding(12, 6, 4, 0) };
+        flow.Controls.Add(Field("Perfil", _profile));
+        flow.Controls.Add(Field("Idioma", _language));
+        flow.Controls.Add(Field("Uso de CPU", _cpu));
+        flow.Controls.Add(Field("Carpeta de salida", _output, browse));
+        flow.Controls.Add(_diagram);
+        flow.Controls.Add(_timestamps);
+        flow.Controls.Add(_sleep);
+        box.Controls.Add(flow);
+        return box;
+    }
+
+    private Control BuildProcess()
+    {
+        var box = new GroupBox { Text = "3. Proceso", Dock = DockStyle.Fill, Padding = new Padding(8) };
+        var host = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(0, 5, 0, 0) };
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 115));
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        host.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(0) };
+        _start = ProcessButton("Iniciar", async (_, _) => await StartQueueAsync());
+        _pause = ProcessButton("Pausar", async (_, _) => await PauseAsync());
+        _cancel = ProcessButton("Cancelar", (_, _) => CancelWork());
+        buttons.Controls.AddRange([_start, _pause, _cancel]);
+        host.Controls.Add(buttons, 0, 0);
+        var bars = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 6, ColumnCount = 3, Padding = new Padding(0, 0, 4, 0) };
+        bars.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bars.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
+        bars.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 3));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
+        bars.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        _stagePath = new Label { Text = "Etapas:  Audio   ›   Voz   ›   Transcripción   ›   Resumen   ›   Documentos", AutoSize = true, ForeColor = SystemColors.ControlText };
+        _activeTask = new Label { Text = "Tarea actual: —", AutoSize = true, ForeColor = SystemColors.ControlText };
+        _stageBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
+        _stagePercent = new Label { Text = "—", AutoSize = true, Margin = new Padding(18, 5, 0, 0) };
+        bars.Controls.Add(_stagePath, 0, 0);
+        bars.SetColumnSpan(_stagePath, 2);
+        bars.Controls.Add(_activeTask, 0, 1);
+        bars.SetColumnSpan(_activeTask, 2);
+        bars.Controls.Add(_stageBar, 0, 2);
+        bars.Controls.Add(_stagePercent, 1, 2);
+        _globalCaption = new Label { Text = "Progreso global: —", AutoSize = true };
+        bars.Controls.Add(_globalCaption, 0, 3);
+        bars.SetColumnSpan(_globalCaption, 2);
+        _globalBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
+        _globalPercent = new Label { Text = "—", AutoSize = true, Margin = new Padding(18, 5, 0, 0) };
+        bars.Controls.Add(_globalBar, 0, 4);
+        bars.Controls.Add(_globalPercent, 1, 4);
+        _times = new Label { Text = "Transcurrido — · Restante ≈ — · Fin estimado — · Velocidad —", AutoSize = true, Margin = new Padding(0, 4, 0, 0), ForeColor = SystemColors.ControlText };
+        bars.Controls.Add(_times, 0, 5);
+        bars.SetColumnSpan(_times, 2);
+        host.Controls.Add(bars, 1, 0);
+        box.Controls.Add(host);
+        return box;
+    }
+
+    private Control BuildResults()
+    {
+        var box = new GroupBox { Text = "4. Resultados del video seleccionado", Dock = DockStyle.Fill, Padding = new Padding(8) };
+        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true };
+        _openFolder = Button("Abrir carpeta", (_, _) => OpenOutput(""));
+        _resultStatus = new Label { AutoSize = true, Margin = new Padding(20, 8, 0, 0), ForeColor = Color.FromArgb(86, 104, 122) };
+        _openFolder.Size = new Size(137, 29);
+        _openFolder.AutoSize = false;
+        flow.Controls.AddRange([_openFolder, _resultStatus]);
+        box.Controls.Add(flow);
+        return box;
+    }
+
+    private static Button Button(string text, EventHandler click)
+    {
+        var control = new Button { Text = text, AutoSize = true, MinimumSize = new Size(78, 29), Margin = new Padding(3, 3, 6, 3), UseVisualStyleBackColor = true };
+        control.Click += click;
+        return control;
+    }
+
+    private static Button ProcessButton(string text, EventHandler click)
+    {
+        var button = new Button { Text = text, Size = new Size(105, 29), Margin = new Padding(0, 0, 0, 10), UseVisualStyleBackColor = true };
+        button.Click += click;
+        return button;
+    }
+
+    private static ComboBox Combo(string[] items, int width)
+    {
+        var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = width };
+        combo.Items.AddRange(items);
+        combo.SelectedIndex = 0;
+        return combo;
+    }
+
+    private static Control Field(string caption, Control control, Control? trailing = null)
+    {
+        var panel = new Panel { AutoSize = true, Margin = new Padding(4, 0, 12, 6) };
+        var label = new Label { Text = caption, AutoSize = true, Location = new Point(0, 0) };
+        control.Location = new Point(0, 20);
+        panel.Controls.Add(label);
+        panel.Controls.Add(control);
+        if (trailing is not null)
+        {
+            trailing.Location = new Point(control.Right + 5, 18);
+            panel.Controls.Add(trailing);
+        }
+        panel.Size = new Size((trailing?.Right ?? control.Right) + 2, 48);
+        return panel;
+    }
+
+    private void ShowAbout(bool show)
+    {
+        _about.Visible = show;
+        _mainView.Visible = !show;
+        _messageStatus.Text = show ? "Acerca de Sonr" : "Listo";
+    }
+
+    private void ChooseVideos()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Multiselect = true,
+            Title = "Agregar videos o audios",
+            Filter = "Videos y audios|*.mp4;*.mkv;*.mov;*.avi;*.webm;*.wav;*.mp3;*.m4a;*.ogg;*.flac|Todos los archivos|*.*"
+        };
+        if (dialog.ShowDialog(this) == DialogResult.OK) _ = AddFilesAsync(dialog.FileNames);
+    }
+
+    private async Task AddFilesAsync(IEnumerable<string> paths)
+    {
+        _messageStatus.Text = "Leyendo archivos…";
+        foreach (var path in paths.Where(File.Exists))
+        {
+            if (!Supported(path)) { _messageStatus.Text = "Formato no admitido: " + Path.GetFileName(path); continue; }
+            try
+            {
+                var info = await _extractor.ProbeAsync(path, CancellationToken.None);
+                if (!info.HasAudio) throw new InvalidDataException("no tiene audio");
+                var job = new JobRecord { SourcePath = Path.GetFullPath(path), DisplayName = Path.GetFileName(path), DurationSeconds = info.DurationSeconds };
+                _jobs.Add(job);
+                await _store.SaveJobAsync(job);
+            }
+            catch (Exception ex) { _messageStatus.Text = $"{Path.GetFileName(path)}: {ex.Message}"; }
+        }
+        RefreshJobs();
+        _messageStatus.Text = "Archivos agregados";
+    }
+
+    private static bool Supported(string path) => new[] { ".mp4", ".mkv", ".mov", ".avi", ".webm", ".wav", ".mp3", ".m4a", ".ogg", ".flac" }.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    private async Task RemoveSelectedAsync()
+    {
+        if (SelectedJob is not { Status: not JobStatus.Procesando } job) return;
+        _jobs.Remove(job);
+        RefreshJobs();
+        await Task.CompletedTask;
+    }
+
+    private void ClearList()
+    {
+        if (_runTask is not null) return;
+        _jobs.Clear();
+        RefreshJobs();
+        _stageBar.Value = 0;
+        _globalBar.Value = 0;
+        _stagePercent.Text = "0 %";
+        _globalPercent.Text = "0 %";
+        _stagePath.Text = "Etapas:  Audio   ›   Voz   ›   Transcripción   ›   Resumen   ›   Documentos";
+        _activeTask.Text = "Tarea actual: —";
+        _globalCaption.Text = "Progreso global: —";
+        _times.Text = "Transcurrido — · Restante ≈ — · Fin estimado — · Velocidad —";
+        _resultStatus.Text = "Seleccione un video";
+        _messageStatus.Text = "Lista limpia; los resultados guardados no se borraron";
+    }
+
+    private void ChooseOutput()
+    {
+        using var dialog = new FolderBrowserDialog { SelectedPath = Directory.Exists(_output.Text) ? _output.Text : _paths.DefaultOutputDirectory, Description = "Carpeta donde se guardarán los resultados" };
+        if (dialog.ShowDialog(this) == DialogResult.OK) _output.Text = dialog.SelectedPath;
+    }
+
+    private async Task RestoreJobsAsync()
+    {
+        foreach (var job in await _store.LoadAllAsync())
+        {
+            if (job.Status is JobStatus.Procesando or JobStatus.EnCola) { job.Status = JobStatus.Pausado; await _store.SaveJobAsync(job); }
+            _jobs.Add(job);
+        }
+        RefreshJobs();
+    }
+
+    private JobRecord? SelectedJob => _videoList.SelectedItems.Count == 0 ? null : _videoList.SelectedItems[0].Tag as JobRecord;
+
+    private void RefreshJobs(Guid? selectedId = null)
+    {
+        selectedId ??= SelectedJob?.Id;
+        _videoList.BeginUpdate();
+        _videoList.Items.Clear();
+        for (var i = 0; i < _jobs.Count; i++)
+        {
+            var job = _jobs[i];
+            var item = new ListViewItem((i + 1).ToString()) { Tag = job };
+            item.SubItems.Add(job.DisplayName);
+            item.SubItems.Add(TimeText.Clock(job.DurationSeconds));
+            item.SubItems.Add(StatusText(job));
+            item.SubItems.Add($"{job.ProgressPercent:0} %");
+            item.SubItems.Add(job.Status is JobStatus.Procesando or JobStatus.Pausado ? EstimateRemaining(job) : "—");
+            _videoList.Items.Add(item);
+            if (job.Id == selectedId) item.Selected = true;
+        }
+        if (_videoList.SelectedItems.Count == 0 && _jobs.Count > 0) _videoList.Items[0].Selected = true;
+        _videoList.EndUpdate();
+        var total = _jobs.Sum(j => j.DurationSeconds);
+        _queueSummary.Text = $"{_jobs.Count} videos · {TimeText.Clock(total)} de audio en total";
+        UpdateControls();
+    }
+
+    private static string StatusText(JobRecord job) => job.Status switch
+    {
+        JobStatus.EnCola => "En cola",
+        JobStatus.Procesando => job.Stage switch
+        {
+            ProcessingStage.Audio => "Extrayendo audio",
+            ProcessingStage.DeteccionVoz => "Detectando voz",
+            ProcessingStage.Transcripcion => "Transcribiendo",
+            ProcessingStage.Resumen => "Redactando resumen",
+            ProcessingStage.Diagrama => "Extrayendo diagrama",
+            _ => "Generando documentos"
+        },
+        JobStatus.Pausado => "Pausado",
+        JobStatus.Cancelado => "Cancelado · reanudable",
+        JobStatus.Listo => "Listo",
+        _ => "Error"
+    };
+
+    private string EstimateRemaining(JobRecord job)
+    {
+        if (!_started.TryGetValue(job.Id, out var started)) return "≈ calculando";
+        var elapsed = Math.Max(1, (DateTimeOffset.UtcNow - started).TotalSeconds);
+        var speed = Math.Max(0.1, job.DurationSeconds * job.ProgressPercent / 100 / elapsed);
+        return "≈ " + TimeText.Duration(ProgressCalculator.EstimateRemaining(job.DurationSeconds, job.ProgressPercent, speed));
+    }
+
+    private async Task StartQueueAsync()
+    {
+        if (_runTask is not null) return;
+        var next = SelectedJob is { Status: not JobStatus.Listo } selected
+            ? selected
+            : _jobs.FirstOrDefault(j => j.Status is not JobStatus.Listo);
+        if (next is null) { _messageStatus.Text = "No hay trabajos pendientes"; return; }
+        _pauseRequested = false;
+        _cts = new CancellationTokenSource();
+        _runTask = RunQueueAsync(next, _cts.Token);
+        UpdateControls();
+        try { await _runTask; } catch { }
+        finally
+        {
+            _runTask = null;
+            _cts?.Dispose();
+            _cts = null;
+            RestoreSleep();
+            RefreshJobs(next.Id);
+        }
+    }
+
+    private async Task RunQueueAsync(JobRecord first, CancellationToken token)
+    {
+        BlockSleep();
+        var queue = new[] { first }.Concat(_jobs.Where(j => j != first && j.Status is not JobStatus.Listo)).ToList();
+        foreach (var job in queue)
+        {
+            if (token.IsCancellationRequested) break;
+            job.Options = new JobOptions
+            {
+                Perfil = (string)_profile.SelectedItem!,
+                Idioma = _language.SelectedIndex == 0 ? "es" : "auto",
+                UsoCpu = (string)_cpu.SelectedItem!,
+                MarcasTiempo = _timestamps.Checked,
+                GenerarDiagrama = _diagram.Checked,
+                EvitarSuspension = _sleep.Checked
+            };
+            job.OutputDirectory = null;
+            job.ProgressPercent = 0;
+            job.Stage = ProcessingStage.Audio;
+            job.Error = null;
+            _engineStatus.Text = "Motor: Whisper large-v3-turbo · CPU";
+            _started[job.Id] = DateTimeOffset.UtcNow;
+            RefreshJobs(job.Id);
+            try
+            {
+                await _processor.ProcessAsync(job, _output.Text, EmbeddedAssets.FaviconDataUri(), token);
+                _messageStatus.Text = "Procesamiento terminado";
+            }
+            catch (OperationCanceledException)
+            {
+                job.Status = _pauseRequested ? JobStatus.Pausado : JobStatus.Cancelado;
+                await _store.SaveJobAsync(job);
+                _messageStatus.Text = _pauseRequested ? "Pausado; punto de control guardado" : "Cancelado; puede reanudarse";
+                break;
+            }
+            catch (Exception ex)
+            {
+                _messageStatus.Text = "Error: " + ex.Message;
+                break;
+            }
+            _started.Remove(job.Id);
+            RefreshJobs();
+        }
+    }
+
+    private async Task PauseAsync()
+    {
+        if (_runTask is null) return;
+        _pauseRequested = true;
+        _cts?.Cancel();
+        if (_runTask is not null) { try { await _runTask; } catch { } }
+    }
+
+    private void CancelWork()
+    {
+        if (_runTask is null) return;
+        _pauseRequested = false;
+        _cts?.Cancel();
+        _messageStatus.Text = "Cancelación solicitada; se conservará lo transcrito";
+    }
+
+    private void UpdateProgress(ProgressSnapshot snapshot)
+    {
+        if (InvokeRequired) { BeginInvoke(() => UpdateProgress(snapshot)); return; }
+        var stageName = snapshot.Stage switch
+        {
+            ProcessingStage.Audio => "Audio",
+            ProcessingStage.DeteccionVoz => "Voz",
+            ProcessingStage.Transcripcion => "Transcripción",
+            ProcessingStage.Resumen => "Resumen",
+            ProcessingStage.Diagrama => "Diagrama",
+            _ => "Documentos"
+        };
+        var index = Math.Max(0, _jobs.FindIndex(j => j.Status == JobStatus.Procesando));
+        _activeTask.Text = $"Tarea actual: {stageName} · {snapshot.StagePercent:0} %";
+        _stageBar.Value = (int)Math.Clamp(snapshot.StagePercent, 0, 100);
+        _stagePercent.Text = $"{snapshot.StagePercent:0} %";
+        _stagePath.Text = _diagram.Checked
+            ? "Etapas:  Audio   ›   Voz   ›   Transcripción   ›   Resumen   ›   Diagrama   ›   Documentos"
+            : "Etapas:  Audio   ›   Voz   ›   Transcripción   ›   Resumen   ›   Documentos";
+        _globalCaption.Text = $"Progreso global: video {index + 1} de {Math.Max(1, _jobs.Count)}";
+        var active = _jobs.Where(j => j.DurationSeconds > 0).Select(j => (j.ProgressPercent, j.DurationSeconds));
+        _globalBar.Value = (int)Math.Clamp(ProgressCalculator.QueuePercent(active), 0, 100);
+        _globalPercent.Text = $"{ProgressCalculator.QueuePercent(active):0} %";
+        var job = _jobs.FirstOrDefault(j => j.Status == JobStatus.Procesando);
+        if (job is not null && _started.TryGetValue(job.Id, out var started))
+        {
+            var elapsed = DateTimeOffset.UtcNow - started;
+            var speed = Math.Max(0.1, job.DurationSeconds * job.ProgressPercent / 100 / Math.Max(1, elapsed.TotalSeconds));
+            var remaining = EstimateRemainingTotal(active, speed);
+            var end = DateTime.Now.Add(remaining).ToString("HH:mm");
+            _times.Text = $"Transcurrido {TimeText.Clock(elapsed.TotalSeconds)} · Restante ≈ {TimeText.Duration(remaining)} · Fin estimado {end} · Velocidad {speed:0.0}× tiempo real";
+            _ramStatus.Text = $"RAM: {Environment.WorkingSet / 1073741824d:0.0} GB";
+        }
+        RefreshJobs(job?.Id);
+    }
+
+    private static TimeSpan EstimateRemainingTotal(IEnumerable<(double Percent, double DurationSeconds)> queue, double speed)
+    {
+        var media = queue.Sum(j => j.DurationSeconds * (1 - j.Percent / 100));
+        return TimeSpan.FromSeconds(media / Math.Max(.1, speed));
+    }
+
+    private void UpdateControls()
+    {
+        if (_start is null) return;
+        var selected = SelectedJob;
+        var running = _runTask is not null;
+        _start.Enabled = !running && _jobs.Any(j => j.Status is not JobStatus.Listo);
+        _pause.Enabled = running && _pauseRequested == false;
+        _cancel.Enabled = running;
+        _remove.Enabled = !running && selected is not null;
+        _clear.Enabled = !running && _jobs.Count > 0;
+        _add.Enabled = !running;
+        var ready = selected is { Status: JobStatus.Listo };
+        _openFolder.Enabled = ready;
+        _resultStatus.Text = selected is null ? "Seleccione un video" :
+            selected.Status == JobStatus.Error ? selected.Error ?? "Error" :
+            StatusText(selected);
+    }
+
+    private void OpenOutput(string file)
+    {
+        var job = SelectedJob;
+        if (job?.OutputDirectory is null || !Directory.Exists(job.OutputDirectory)) { _messageStatus.Text = "La carpeta de resultados no existe"; return; }
+        var target = string.IsNullOrEmpty(file) ? job.OutputDirectory : Path.Combine(job.OutputDirectory, file);
+        if (!File.Exists(target) && !Directory.Exists(target)) { _messageStatus.Text = "No se encontró " + file; return; }
+        OpenExternal(target);
+    }
+
+    private void OpenExternal(string target)
+    {
+        try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
+        catch (Exception ex) { _messageStatus.Text = "No se pudo abrir: " + ex.Message; }
+    }
+
+    private void BlockSleep()
+    {
+        if (!_sleep.Checked) return;
+        SetThreadExecutionState(ExecutionState.Continuous | ExecutionState.SystemRequired);
+        _sleepBlocked = true;
+    }
+
+    private void RestoreSleep()
+    {
+        if (_sleepBlocked) SetThreadExecutionState(ExecutionState.Continuous);
+        _sleepBlocked = false;
+    }
+
+    private async void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (_allowClose || _runTask is null) return;
+        e.Cancel = true;
+        _pauseRequested = true;
+        _cts?.Cancel();
+        await _runTask;
+        _allowClose = true;
+        Close();
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(ExecutionState flags);
+
+    [Flags]
+    private enum ExecutionState : uint { Continuous = 0x80000000, SystemRequired = 0x00000001 }
+}
