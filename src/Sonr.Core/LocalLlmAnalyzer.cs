@@ -243,16 +243,14 @@ public sealed class LlamaLocalAnalyzer : IAnalizadorLocal
             }
         }
         var seenTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        value.Pasos = value.Pasos.Where(p => seenTitles.Add(Regex.Replace(p.Titulo.Trim(), @"\s+", " "))).ToList();
+        value.Pasos = value.Pasos.Where(p => SupportsTitle(p, transcript) && seenTitles.Add(Regex.Replace(p.Titulo.Trim(), @"\s+", " "))).ToList();
+        AddEvidencedSteps(value, transcript);
         if (value.Pasos.Count < value.Carriles.Count)
             throw new InvalidDataException("El modelo no generó suficientes pasos distintos para las áreas propuestas.");
-        if (Enumerable.Range(0, value.Carriles.Count).Any(lane => value.Pasos.All(p => p.Carril != lane)))
-        {
-            var ordered = value.Pasos.OrderBy(p => p.Inicio).ToList();
-            for (var i = 0; i < ordered.Count; i++)
-                ordered[i].Carril = Math.Min(value.Carriles.Count - 1, i * value.Carriles.Count / ordered.Count);
-            value.Pasos = ordered;
-        }
+        var orderedSteps = value.Pasos.OrderBy(p => p.Inicio).ToList();
+        for (var i = 0; i < orderedSteps.Count; i++)
+            orderedSteps[i].Carril = Math.Min(value.Carriles.Count - 1, i * value.Carriles.Count / orderedSteps.Count);
+        value.Pasos = orderedSteps;
         for (var i = 0; i < value.Carriles.Count; i++)
             value.Carriles[i].Nombre = Regex.Replace(value.Carriles[i].Nombre.Trim(), @"^Carril\s*\d+\s*[:·-]\s*", "", RegexOptions.IgnoreCase);
         // Algunos modelos numeran desde uno aunque el índice interno empieza en cero.
@@ -313,6 +311,49 @@ public sealed class LlamaLocalAnalyzer : IAnalizadorLocal
         var text = string.Join(" ", transcript.Segments.Select(s => s.Text));
         string[] signals = ["primero", "después", "luego", "finalmente", "abrir", "revisar", "ejecutar", "descargar", "exportar", "guardar", "copiar", "pegar", "macro", "hoja", "sistema", "paso"];
         return signals.Count(signal => text.Contains(signal, StringComparison.OrdinalIgnoreCase)) >= 4;
+    }
+
+    private static void AddEvidencedSteps(ProcesoDocumento value, TranscriptDocument transcript)
+    {
+        const int target = 10;
+        if (value.Pasos.Count >= target) return;
+        var action = new Regex(@"\b(abrir|abro|abre|revisar|reviso|ejecutar|ejecuta|click|clic|botón|macro|run report|descargar|descargo|exportar|exporta|filtrar|filtro|consultar|guardar|consolidar|copiar|pegar|actualizar|finalizar|repetir|volver)\b", RegexOptions.IgnoreCase);
+        var candidates = transcript.Segments
+            .Where(s => !IsSocialTalk(s.Text) && s.Text.Length is >= 24 and <= 230)
+            .Select(s => new { Segment = s, Score = action.Matches(s.Text).Count })
+            .Where(x => x.Score > 0 && value.Pasos.All(p => Math.Abs(p.Inicio - x.Segment.StartSeconds) > 12))
+            .OrderByDescending(x => x.Score).ThenBy(x => x.Segment.StartSeconds)
+            .Take(target - value.Pasos.Count)
+            .OrderBy(x => x.Segment.StartSeconds)
+            .ToList();
+        foreach (var item in candidates)
+        {
+            var text = Regex.Replace(item.Segment.Text.Trim(), @"^(Y|Entonces|Pero|Bueno|Este|Ahora)\s+", "", RegexOptions.IgnoreCase);
+            var match = action.Match(text);
+            var fromAction = match.Success ? text[match.Index..].Trim() : text;
+            var title = fromAction.Length <= 46 ? fromAction : fromAction[..43].TrimEnd() + "…";
+            if (title.Length > 0) title = char.ToUpperInvariant(title[0]) + title[1..];
+            if (value.Pasos.Any(p => Regex.Replace(p.Titulo, @"[^\p{L}\p{N}]+", " ").Trim().Equals(
+                    Regex.Replace(title, @"[^\p{L}\p{N}]+", " ").Trim(), StringComparison.OrdinalIgnoreCase))) continue;
+            value.Pasos.Add(new PasoProceso
+            {
+                Id = "E" + (value.Pasos.Count + 1), Carril = 0, Titulo = title, Lineas = [],
+                Detalle = text, Inicio = item.Segment.StartSeconds, Fin = item.Segment.EndSeconds, Tipo = "accion"
+            });
+        }
+    }
+
+    private static bool SupportsTitle(PasoProceso step, TranscriptDocument transcript)
+    {
+        static HashSet<string> Significant(string text) => Regex.Matches(text.ToLowerInvariant(), @"\p{L}{4,}")
+            .Select(m => m.Value).Where(w => w is not ("para" or "como" or "esta" or "este" or "sobre" or "desde" or "entre"))
+            .ToHashSet();
+        var titleWords = Significant(step.Titulo);
+        if (titleWords.Count == 0) return false;
+        var nearby = string.Join(" ", transcript.Segments
+            .Where(s => s.EndSeconds >= step.Inicio - 8 && s.StartSeconds <= step.Fin + 8)
+            .Select(s => s.Text)).ToLowerInvariant();
+        return titleWords.Any(word => nearby.Contains(word, StringComparison.Ordinal));
     }
 
     public static void NormalizarResumenDesdeCache(ResumenTranscripcion value, TranscriptDocument transcript) => Validate(value, transcript);
