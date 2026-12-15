@@ -156,11 +156,14 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
-        Assert.EndsWith("Build Nu", info.Version);
+        Assert.EndsWith("Build Xi", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
         Assert.Contains("Whisper large-v3-turbo", info.TechStack);
         Assert.Contains("llama.cpp", info.TechStack);
+        Assert.DoesNotContain("inteligencia artificial", info.Description, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("modelos", info.TechStack, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(" IA ", info.TechStack);
     }
 
     [Fact]
@@ -259,9 +262,13 @@ public sealed class CoreTests
                 Assert.DoesNotContain("—", ((ToolStripStatusLabel)GetField(form, "_cpuStatus")!).Text);
                 Assert.DoesNotContain("—", ((ToolStripStatusLabel)GetField(form, "_ramStatus")!).Text);
                 Assert.DoesNotContain("Uso de CPU", Descendants(form).OfType<Label>().Select(l => l.Text));
+                Assert.DoesNotContain("Perfil", Descendants(form).OfType<Label>().Select(l => l.Text));
                 Assert.DoesNotContain("Evitar que Windows se suspenda mientras procesa", Descendants(form).OfType<CheckBox>().Select(c => c.Text));
                 Assert.DoesNotContain(Descendants(form).OfType<Label>(), l => l.Text.StartsWith("Etapas:"));
                 Assert.False(((CheckBox)GetField(form, "_timestamps")!).Checked);
+                Assert.Equal(88, ((ListView)GetField(form, "_videoList")!).Height);
+                var optionsBox = Descendants(form).OfType<GroupBox>().Single(g => g.Text == "2. Opciones");
+                Assert.All(Descendants(optionsBox).OfType<ScrollableControl>(), c => Assert.False(c.AutoScroll));
                 Assert.Contains(Descendants(form).OfType<GroupBox>(), g => g.Text == "Validación del modelo escogido");
                 Assert.Equal("0 %", ((Label)GetField(form, "_validationPercent")!).Text);
                 var validationProgress = typeof(MainForm).GetMethod("ApplyValidationProgress", BindingFlags.Instance | BindingFlags.NonPublic)!;

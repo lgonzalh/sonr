@@ -24,7 +24,7 @@ public sealed class MainForm : Form
     private ListView _videoList = null!;
     private Button _add = null!, _remove = null!, _clear = null!, _start = null!, _pause = null!, _cancel = null!;
     private Button _openFolder = null!;
-    private ComboBox _profile = null!, _language = null!, _llmModels = null!;
+    private ComboBox _language = null!, _llmModels = null!;
     private Button _chooseLlmFolder = null!, _refreshLlm = null!;
     private CheckBox _diagram = null!, _timestamps = null!;
     private TextBox _output = null!;
@@ -51,8 +51,8 @@ public sealed class MainForm : Form
     {
         Text = "Transcriptor local de reuniones";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(960, 640);
-        Size = new Size(1340, 896);
+        MinimumSize = new Size(1040, 740);
+        Size = new Size(1100, 790);
         Font = new Font("Segoe UI", 9F);
         BackColor = SystemColors.Control;
         AllowDrop = true;
@@ -126,10 +126,10 @@ public sealed class MainForm : Form
     private void BuildMainView()
     {
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1, Padding = Padding.Empty };
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 27));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 35));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 24));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 14));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 22));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 28));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 30));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 20));
         layout.Controls.Add(BuildVideos(), 0, 0);
         layout.Controls.Add(BuildOptions(), 0, 1);
         layout.Controls.Add(BuildProcess(), 0, 2);
@@ -146,7 +146,7 @@ public sealed class MainForm : Form
         _clear = Button("Limpiar lista", (_, _) => ClearList());
         _queueSummary = new Label { AutoSize = true, Margin = new Padding(20, 8, 0, 0), ForeColor = SystemColors.GrayText };
         top.Controls.AddRange([_add, _remove, _clear, _queueSummary]);
-        _videoList = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, AllowDrop = true };
+        _videoList = new ListView { Dock = DockStyle.Top, Height = 88, View = View.Details, FullRowSelect = true, HideSelection = false, AllowDrop = true, Font = new Font("Segoe UI", 8.25F) };
         _videoList.Columns.Add("#", 36);
         _videoList.Columns.Add("Archivo", 390);
         _videoList.Columns.Add("Duración", 85);
@@ -162,33 +162,33 @@ public sealed class MainForm : Form
     private Control BuildOptions()
     {
         var box = new GroupBox { Text = "2. Opciones", Dock = DockStyle.Fill, Padding = new Padding(8) };
-        var host = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
-        host.RowStyles.Add(new RowStyle(SizeType.Absolute, 128));
+        var host = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, AutoScroll = false };
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
         host.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoScroll = false };
-        _profile = Combo(["Máxima fidelidad (Whisper large-v3-turbo)"], 285);
+        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = false, Margin = Padding.Empty };
         _language = Combo(["Español", "Detección automática"], 155);
-        _output = new TextBox { Width = 280, Text = _paths.DefaultOutputDirectory };
+        _output = new TextBox { Width = 275, Text = _paths.DefaultOutputDirectory };
         var browse = Button("Examinar…", (_, _) => ChooseOutput());
-        _llmModels = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 330 };
+        _llmModels = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240 };
         _llmModels.SelectedIndexChanged += async (_, _) => await ModelSelectionChangedAsync();
         _chooseLlmFolder = Button("Elegir carpeta…", (_, _) => ChooseModelFolder());
         _refreshLlm = Button("Actualizar", (_, _) => RefreshModelCatalog());
-        var modelPanel = new Panel { Width = 590, Height = 52, Margin = new Padding(4, 0, 10, 0) };
-        modelPanel.Controls.Add(new Label { Text = "Modelo local (GGUF)", AutoSize = true, Location = new Point(0, 0) });
+        var modelPanel = new Panel { Width = 448, Height = 46, Margin = new Padding(4, 0, 8, 0) };
+        modelPanel.Controls.Add(new Label { Text = "Archivo local (GGUF)", AutoSize = true, Location = new Point(0, 0) });
         _llmModels.Location = new Point(0, 20);
-        _chooseLlmFolder.AutoSize = false; _chooseLlmFolder.Size = new Size(110, 27); _chooseLlmFolder.Location = new Point(336, 19);
-        _refreshLlm.AutoSize = false; _refreshLlm.Size = new Size(82, 27); _refreshLlm.Location = new Point(450, 19);
+        _chooseLlmFolder.AutoSize = false; _chooseLlmFolder.Size = new Size(102, 26); _chooseLlmFolder.Location = new Point(246, 19);
+        _refreshLlm.AutoSize = false; _refreshLlm.Size = new Size(82, 26); _refreshLlm.Location = new Point(354, 19);
         modelPanel.Controls.AddRange([_llmModels, _chooseLlmFolder, _refreshLlm]);
         _diagram = new CheckBox { Text = "Diagrama de proceso", AutoSize = true, Checked = false, Margin = new Padding(8, 6, 4, 0) };
         _timestamps = new CheckBox { Text = "Marcas de tiempo", AutoSize = true, Checked = false, Margin = new Padding(12, 6, 4, 0) };
         flow.Controls.Add(modelPanel);
-        flow.Controls.Add(Field("Perfil", _profile));
         flow.Controls.Add(Field("Idioma", _language));
         flow.Controls.Add(Field("Carpeta de salida", _output, browse));
-        flow.Controls.Add(_diagram);
-        flow.Controls.Add(_timestamps);
         host.Controls.Add(flow, 0, 0);
+        var checks = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = false, Margin = Padding.Empty, Padding = new Padding(8, 0, 0, 0) };
+        checks.Controls.AddRange([_diagram, _timestamps]);
+        host.Controls.Add(checks, 0, 1);
         var validation = new GroupBox { Text = "Validación del modelo escogido", Dock = DockStyle.Fill, Padding = new Padding(8, 3, 8, 5) };
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 3 };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 270));
@@ -210,7 +210,7 @@ public sealed class MainForm : Form
         grid.Controls.Add(_validationBar, 0, 2);
         grid.SetColumnSpan(_validationBar, 3);
         validation.Controls.Add(grid);
-        host.Controls.Add(validation, 0, 1);
+        host.Controls.Add(validation, 0, 2);
         box.Controls.Add(host);
         return box;
     }
@@ -232,12 +232,12 @@ public sealed class MainForm : Form
         bars.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         bars.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
         bars.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 3));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
         bars.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         _microLabel = new Label { Text = "Subtarea actual: —", AutoSize = true, ForeColor = SystemColors.ControlText };
         _microBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
@@ -657,7 +657,7 @@ public sealed class MainForm : Form
             if (token.IsCancellationRequested) break;
             job.Options = new JobOptions
             {
-                Perfil = (string)_profile.SelectedItem!,
+                Perfil = "Máxima fidelidad (Whisper large-v3-turbo)",
                 Idioma = _language.SelectedIndex == 0 ? "es" : "auto",
                 UsoCpu = "Automático",
                 MarcasTiempo = _timestamps.Checked,
