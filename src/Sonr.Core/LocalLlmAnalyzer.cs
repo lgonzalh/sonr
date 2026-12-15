@@ -56,14 +56,25 @@ public interface IAnalizadorLocal
 public sealed class LlamaLocalAnalyzer : IAnalizadorLocal
 {
     private readonly MediaTools _tools;
-    private readonly string _modelPath;
+    private string _modelPath;
     private readonly string _executable;
 
     public LlamaLocalAnalyzer(AppPaths paths, string? executable = null, string? modelPath = null)
     {
         _tools = new MediaTools(paths);
         _executable = executable ?? Path.Combine(paths.ToolsDirectory, "llama", "llama-cli.exe");
-        _modelPath = modelPath ?? Path.Combine(paths.ModelsDirectory, "llm", "Qwen2.5-3B-Instruct-Q4_K_M.gguf");
+        _modelPath = modelPath ?? "";
+    }
+
+    public void SetModelPath(string path) => _modelPath = path;
+
+    public async Task ProbeCompatibilityAsync(JobOptions options, CancellationToken token)
+    {
+        const string schema = """{"type":"object","additionalProperties":false,"required":["ok","texto"],"properties":{"ok":{"type":"boolean"},"texto":{"type":"string","minLength":2}}}""";
+        var result = await RunModelAsync("Responde SOLO JSON conforme al esquema, con ok=true y texto='Listo'.", 40, options, token, schema);
+        using var json = JsonDocument.Parse(ExtractObject(result));
+        if (!json.RootElement.GetProperty("ok").GetBoolean())
+            throw new InvalidDataException("El modelo no superó la prueba mínima de carga.");
     }
 
     public async Task<ResumenTranscripcion> ResumirAsync(TranscriptDocument transcript, JobOptions options, IProgress<double> progress, CancellationToken token)
@@ -138,6 +149,8 @@ public sealed class LlamaLocalAnalyzer : IAnalizadorLocal
 
     private async Task<string> RunModelAsync(string prompt, int maxTokens, JobOptions options, CancellationToken token, string jsonSchema)
     {
+        if (string.IsNullOrWhiteSpace(_modelPath))
+            throw new InvalidOperationException("No hay un modelo GGUF seleccionado.");
         if (!File.Exists(_executable) || !File.Exists(_modelPath))
             throw new FileNotFoundException("Falta el motor de lenguaje o su modelo local. Ejecute la preparación portable o restaure modelos/llm.");
         var start = new ProcessStartInfo(_executable)

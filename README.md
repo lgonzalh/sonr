@@ -6,6 +6,7 @@ Aplicación portable para Windows x64 que transcribe reuniones localmente y reda
 
 1. Ejecute `aplicacion_exe\sonr.exe`. No requiere instalación ni conexión.
 2. Agregue videos o audios. El perfil único es **Máxima fidelidad (Whisper large-v3-turbo)**.
+   Antes, descargue externamente un modelo de lenguaje `.gguf` con plantilla de instrucciones, pulse **Elegir carpeta…** y espere a que **Validación del modelo escogido** llegue al 100 %.
 3. **Marcas de tiempo** está desactivado por defecto y decide si TXT y los hitos del DOCX muestran horas.
 4. **Diagrama de proceso** está desactivado por defecto. Actívelo solo cuando la reunión explique un procedimiento.
 5. Al terminar, pulse **Abrir carpeta**. El acceso **ⓘ Acerca de** está en la barra de estado.
@@ -24,7 +25,9 @@ No se guardan en esa carpeta archivos de análisis, hashes, revisión, bitácora
 
 ## Portable
 
-`aplicacion_exe` contiene exclusivamente `sonr.exe`. El ejecutable incorpora .NET, FFmpeg, Python, Whisper large-v3-turbo, `llama.cpp` y Qwen2.5-3B-Instruct Q4_K_M. Si se copia solo a otra carpeta, la primera ejecución muestra “Preparando Sonr” y extrae los componentes locales; las siguientes abren directamente la ventana.
+`aplicacion_exe` contiene exclusivamente `sonr.exe`. El ejecutable incorpora .NET, FFmpeg, Python, Whisper large-v3-turbo y `llama.cpp`, pero no incluye modelos de lenguaje. Los GGUF se descargan externamente, nunca desde Sonr, y pueden residir en cualquier carpeta local. Si el ejecutable se copia solo a otra ubicación, la primera ejecución prepara sus componentes y después permite escoger la carpeta de modelos.
+
+La validación del modelo es obligatoria antes de habilitar Iniciar. Comprueba el GGUF, carga el modelo, genera un resumen y un diagrama de prueba, valida su contenido y construye TXT, DOCX y HTML temporales. La barra muestra el porcentaje exacto por hitos: 5, 10, 30, 5, 30, 10, 5 y 5 por ciento. El certificado queda ligado al archivo, `llama-cli` y los esquemas vigentes.
 
 Las carpetas `runtime`, `modelos`, `herramientas` y `worker` de la raíz son recursos de construcción y desarrollo. `scripts\verificar.ps1` ejecuta las pruebas, crea el contenedor y reconstruye el sobre autocontenido. Los binarios pesados están excluidos de Git.
 
@@ -36,4 +39,4 @@ $env:SONR_RUN_REAL_MODEL='1'
 dotnet test tests\Sonr.Tests\Sonr.Tests.csproj --filter "FullyQualifiedName~Real_local_model"
 ```
 
-La segunda prueba ejecuta realmente Whisper/Qwen solo cuando se habilita la variable indicada. El análisis nunca se presenta como texto generado si el modelo falla o devuelve datos inválidos.
+Las pruebas reales de lenguaje son opcionales y requieren indicar un GGUF externo mediante `SONR_REAL_GGUF`. La suite normal usa archivos temporales y no carga modelos grandes.

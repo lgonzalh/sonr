@@ -13,7 +13,7 @@ $sourceLatest = (Get-ChildItem runtime,modelos,herramientas,worker -Recurse -Fil
     Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc
 if (-not (Test-Path -LiteralPath $bundle) -or
     (Get-Item -LiteralPath $bundle).LastWriteTimeUtc -lt $sourceLatest) {
-    Write-Host 'Empaquetando Whisper, Qwen, llama.cpp, Python y FFmpeg…'
+    Write-Host 'Empaquetando Whisper, llama.cpp, Python y FFmpeg…'
     tar.exe --options zip:compression=store -a -cf $bundle runtime modelos herramientas worker
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo crear el paquete portable.' }
 }
@@ -67,8 +67,7 @@ $required = @(
     'herramientas\ffprobe.exe',
     'herramientas\llama\llama-cli.exe',
     'runtime\python\python.exe',
-    'modelos\whisper\model.bin',
-    'modelos\llm\Qwen2.5-3B-Instruct-Q4_K_M.gguf'
+    'modelos\whisper\model.bin'
 )
 foreach ($file in $required) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Falta el componente portable: $file" }
@@ -89,5 +88,7 @@ if ($LASTEXITCODE -eq 0) { throw "Se encontró código de red no permitido: $net
 $parakeet = Get-ChildItem modelos,worker,runtime -Recurse -ErrorAction SilentlyContinue |
     Where-Object Name -match 'parakeet|sherpa'
 if ($parakeet) { throw 'Parakeet o Sherpa-ONNX siguen presentes en los recursos portables.' }
+$bundledGguf = @(Get-ChildItem modelos -Recurse -File -Filter '*.gguf' -ErrorAction SilentlyContinue)
+if ($bundledGguf.Count -gt 0) { throw 'El portable no debe incluir modelos GGUF de lenguaje.' }
 
 Write-Host 'Verificación completa: pruebas, publicación autocontenida, integrantes internos e icono.'

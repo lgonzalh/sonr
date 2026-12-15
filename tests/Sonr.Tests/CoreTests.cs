@@ -156,7 +156,7 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
-        Assert.EndsWith("Build Kappa", info.Version);
+        Assert.EndsWith("Build Nu", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
         Assert.Contains("Whisper large-v3-turbo", info.TechStack);
@@ -181,6 +181,42 @@ public sealed class CoreTests
         Assert.True(sample.WorkingSetGb > 0);
         Assert.True(sample.ChildrenGb >= 0);
         Assert.InRange(sample.CpuPercent, 0, 100);
+    }
+
+    [Fact]
+    public void Model_validation_weights_are_milestones_that_sum_one_hundred()
+    {
+        Assert.Equal(100, ModelValidationProgress.TotalWeight);
+        var previous = 0d;
+        foreach (var check in Enum.GetValues<ValidationCheck>())
+        {
+            var current = ModelValidationProgress.CompletedThrough(check);
+            Assert.True(current > previous);
+            previous = current;
+        }
+        Assert.Equal(100, previous);
+    }
+
+    [Fact]
+    public void Gguf_catalog_ignores_partial_downloads_and_certificate_expires_when_model_changes()
+    {
+        using var temp = new TempDirectory();
+        var model = Path.Combine(temp.Path, "modelo.gguf");
+        File.WriteAllBytes(model, "GGUF-DATOS"u8.ToArray());
+        File.WriteAllBytes(Path.Combine(temp.Path, "descarga.gguf.partial"), "GGUF"u8.ToArray());
+        var found = Assert.Single(GgufCatalog.Find(temp.Path));
+        Assert.Equal("modelo.gguf", found.Name);
+        var file = new FileInfo(model);
+        var certificate = new ModelValidationCertificate
+        {
+            ModelPath = file.FullName, SizeBytes = file.Length, LastWriteUtcTicks = file.LastWriteTimeUtc.Ticks,
+            ToolFingerprint = "tool", ValidatorVersion = "v1", SchemaVersion = "s1",
+            SummaryPassed = true, DiagramPassed = true, DeliverablesPassed = true
+        };
+        Assert.True(certificate.IsValidFor(model, "tool", "v1", "s1"));
+        File.AppendAllText(model, "x");
+        Assert.False(certificate.IsValidFor(model, "tool", "v1", "s1"));
+        Assert.False(certificate.IsValidFor(model, "tool", "v2", "s1"));
     }
 
     [Fact]
@@ -226,6 +262,14 @@ public sealed class CoreTests
                 Assert.DoesNotContain("Evitar que Windows se suspenda mientras procesa", Descendants(form).OfType<CheckBox>().Select(c => c.Text));
                 Assert.DoesNotContain(Descendants(form).OfType<Label>(), l => l.Text.StartsWith("Etapas:"));
                 Assert.False(((CheckBox)GetField(form, "_timestamps")!).Checked);
+                Assert.Contains(Descendants(form).OfType<GroupBox>(), g => g.Text == "Validación del modelo escogido");
+                Assert.Equal("0 %", ((Label)GetField(form, "_validationPercent")!).Text);
+                var validationProgress = typeof(MainForm).GetMethod("ApplyValidationProgress", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                validationProgress.Invoke(form, [new ValidationProgress(Guid.NewGuid(), "modelo.gguf", ValidationCheck.Carga, 15, true, "Validando", "Carga mediante llama-cli")]);
+                Assert.Equal("15 %", ((Label)GetField(form, "_validationPercent")!).Text);
+                Assert.Equal("Validando", ((Label)GetField(form, "_validationStatus")!).Text);
+                var validationBar = GetField(form, "_validationBar")!;
+                Assert.True((bool)validationBar.GetType().GetProperty("Indeterminate")!.GetValue(validationBar)!);
                 foreach (var name in new[] { "_stageBar", "_globalBar" })
                 {
                     var bar = GetField(form, name)!;
@@ -267,12 +311,11 @@ public sealed class CoreTests
     [Fact]
     public async Task Real_local_model_generates_summary_and_recognizes_a_process_when_enabled()
     {
-        if (Environment.GetEnvironmentVariable("SONR_RUN_REAL_MODEL") != "1") return;
+        var realModel = Environment.GetEnvironmentVariable("SONR_REAL_GGUF");
+        if (Environment.GetEnvironmentVariable("SONR_RUN_REAL_MODEL") != "1" || string.IsNullOrWhiteSpace(realModel) || !File.Exists(realModel)) return;
         var root = Environment.CurrentDirectory;
-        if (!File.Exists(Path.Combine(root, "modelos", "llm", "Qwen2.5-3B-Instruct-Q4_K_M.gguf")))
-            root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
         var paths = new AppPaths(root);
-        var analyzer = new LlamaLocalAnalyzer(paths);
+        var analyzer = new LlamaLocalAnalyzer(paths, modelPath: realModel);
         var transcript = new TranscriptDocument
         {
             DurationSeconds = 60,
@@ -296,7 +339,8 @@ public sealed class CoreTests
     [Fact]
     public async Task Real_dayana_transcript_produces_content_based_summary_and_horizontal_process()
     {
-        if (Environment.GetEnvironmentVariable("SONR_RUN_REAL_RESULTS") != "1") return;
+        var realModel = Environment.GetEnvironmentVariable("SONR_REAL_GGUF");
+        if (Environment.GetEnvironmentVariable("SONR_RUN_REAL_RESULTS") != "1" || string.IsNullOrWhiteSpace(realModel) || !File.Exists(realModel)) return;
         var root = new DirectoryInfo(Environment.CurrentDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "datos", "trabajos", "9b178ef429144e93b7357d33e7c3555d", "transcripcion.json")))
             root = root.Parent;
@@ -305,7 +349,7 @@ public sealed class CoreTests
         if (!File.Exists(transcriptPath)) return;
         var transcript = System.Text.Json.JsonSerializer.Deserialize<TranscriptDocument>(await File.ReadAllTextAsync(transcriptPath),
             new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
-        var analyzer = new LlamaLocalAnalyzer(new AppPaths(root.FullName));
+        var analyzer = new LlamaLocalAnalyzer(new AppPaths(root.FullName), modelPath: realModel);
         var options = new JobOptions { UsoCpu = "Máximo" };
         var cacheDirectory = Path.Combine(root.FullName, "datos", "pruebas");
         Directory.CreateDirectory(cacheDirectory);

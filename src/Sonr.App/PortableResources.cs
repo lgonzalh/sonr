@@ -76,7 +76,6 @@ internal static class PortableResources
 
     private static bool ExternalResourcesAvailable(AppPaths paths) =>
         File.Exists(Path.Combine(paths.ModelsDirectory, "whisper", "model.bin")) &&
-        File.Exists(Path.Combine(paths.ModelsDirectory, "llm", "Qwen2.5-3B-Instruct-Q4_K_M.gguf")) &&
         File.Exists(Path.Combine(paths.ToolsDirectory, "llama", "llama-cli.exe")) &&
         File.Exists(Path.Combine(paths.RuntimeDirectory, "python", "python.exe")) &&
         File.Exists(Path.Combine(paths.ToolsDirectory, "ffmpeg.exe")) &&
@@ -88,7 +87,6 @@ internal static class PortableResources
         var info = ReadBundleInfo();
         return info is not null && File.Exists(marker) && File.ReadAllText(marker) == info.Stamp() &&
             File.Exists(Path.Combine(paths.ModelsDirectory, "whisper", "model.bin")) &&
-            File.Exists(Path.Combine(paths.ModelsDirectory, "llm", "Qwen2.5-3B-Instruct-Q4_K_M.gguf")) &&
             File.Exists(Path.Combine(paths.RuntimeDirectory, "python", "python.exe"));
     }
 

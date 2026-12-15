@@ -11,6 +11,9 @@ public sealed class MainForm : Form
     private readonly FfmpegExtractor _extractor;
     private readonly MediaTools _tools;
     private readonly MeetingProcessor _processor;
+    private readonly LlamaLocalAnalyzer _llmAnalyzer;
+    private readonly ModelCompatibilityValidator _modelValidator;
+    private readonly CertificateStore _certificateStore;
     private readonly IProcessMetricsProvider _metrics = new ProcessTreeMetricsProvider();
     private readonly System.Windows.Forms.Timer _metricsTimer = new() { Interval = 1000 };
     private readonly System.Windows.Forms.Timer _microTimer = new() { Interval = 100 };
@@ -21,12 +24,22 @@ public sealed class MainForm : Form
     private ListView _videoList = null!;
     private Button _add = null!, _remove = null!, _clear = null!, _start = null!, _pause = null!, _cancel = null!;
     private Button _openFolder = null!;
-    private ComboBox _profile = null!, _language = null!;
+    private ComboBox _profile = null!, _language = null!, _llmModels = null!;
+    private Button _chooseLlmFolder = null!, _refreshLlm = null!;
     private CheckBox _diagram = null!, _timestamps = null!;
     private TextBox _output = null!;
     private Label _queueSummary = null!, _activeTask = null!, _times = null!, _resultStatus = null!, _stagePercent = null!, _globalCaption = null!, _globalPercent = null!, _microLabel = null!, _microPercent = null!;
     private ToolStripStatusLabel _event = null!, _messageStatus = null!, _engineStatus = null!, _aboutStatus = null!, _ramStatus = null!, _cpuStatus = null!;
     private GreenProgressBar _stageBar = null!, _globalBar = null!, _microBar = null!;
+    private GreenProgressBar _validationBar = null!;
+    private Label _validationName = null!, _validationStatus = null!, _validationCurrent = null!, _validationPercent = null!;
+    private string? _llmFolder, _selectedLlmPath;
+    private ModelValidationCertificate? _validationCertificate;
+    private CancellationTokenSource? _validationCts;
+    private Task? _validationTask;
+    private bool _loadingModels;
+    private int _validationGeneration;
+    private double _validationPercentValue;
     private MicroTaskSnapshot? _microSnapshot;
     private CancellationTokenSource? _cts;
     private Task? _runTask;
@@ -49,17 +62,21 @@ public sealed class MainForm : Form
         _store = new JobStore(_paths);
         _tools = new MediaTools(_paths);
         _extractor = new FfmpegExtractor(_tools);
-        _processor = new MeetingProcessor(_paths, _store, _extractor, new LocalWhisperEngine(_tools), new LlamaLocalAnalyzer(_paths));
+        _llmAnalyzer = new LlamaLocalAnalyzer(_paths);
+        _processor = new MeetingProcessor(_paths, _store, _extractor, new LocalWhisperEngine(_tools), _llmAnalyzer);
+        _modelValidator = new ModelCompatibilityValidator(_paths);
+        _certificateStore = new CertificateStore(_paths);
         _processor.ProgressChanged += (_, snapshot) => UpdateProgress(snapshot);
 
         BuildWindow();
         _metricsTimer.Tick += (_, _) => UpdateMetrics();
         _metricsTimer.Start();
-        _microTimer.Tick += (_, _) => _microBar?.AdvanceAnimation();
+        _microTimer.Tick += (_, _) => { _microBar?.AdvanceAnimation(); _validationBar?.AdvanceAnimation(); };
         _microTimer.Start();
         UpdateMetrics();
+        RestoreModelSettings();
         FormClosing += MainForm_FormClosing;
-        FormClosed += (_, _) => { _metricsTimer.Stop(); _metricsTimer.Dispose(); _microTimer.Stop(); _microTimer.Dispose(); _metrics.Dispose(); _paths.CleanupSession(); };
+        FormClosed += (_, _) => { _validationCts?.Cancel(); _validationCts?.Dispose(); _metricsTimer.Stop(); _metricsTimer.Dispose(); _microTimer.Stop(); _microTimer.Dispose(); _metrics.Dispose(); _paths.CleanupSession(); };
         DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         DragDrop += async (_, e) => await AddFilesAsync((string[])e.Data!.GetData(DataFormats.FileDrop)!);
         UpdateControls();
@@ -109,10 +126,10 @@ public sealed class MainForm : Form
     private void BuildMainView()
     {
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1, Padding = Padding.Empty };
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 35));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 19));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 27));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 15));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 35));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 24));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 14));
         layout.Controls.Add(BuildVideos(), 0, 0);
         layout.Controls.Add(BuildOptions(), 0, 1);
         layout.Controls.Add(BuildProcess(), 0, 2);
@@ -145,19 +162,56 @@ public sealed class MainForm : Form
     private Control BuildOptions()
     {
         var box = new GroupBox { Text = "2. Opciones", Dock = DockStyle.Fill, Padding = new Padding(8) };
-        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoScroll = true };
+        var host = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, 128));
+        host.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoScroll = false };
         _profile = Combo(["Máxima fidelidad (Whisper large-v3-turbo)"], 285);
         _language = Combo(["Español", "Detección automática"], 155);
         _output = new TextBox { Width = 280, Text = _paths.DefaultOutputDirectory };
         var browse = Button("Examinar…", (_, _) => ChooseOutput());
+        _llmModels = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 330 };
+        _llmModels.SelectedIndexChanged += async (_, _) => await ModelSelectionChangedAsync();
+        _chooseLlmFolder = Button("Elegir carpeta…", (_, _) => ChooseModelFolder());
+        _refreshLlm = Button("Actualizar", (_, _) => RefreshModelCatalog());
+        var modelPanel = new Panel { Width = 590, Height = 52, Margin = new Padding(4, 0, 10, 0) };
+        modelPanel.Controls.Add(new Label { Text = "Modelo local (GGUF)", AutoSize = true, Location = new Point(0, 0) });
+        _llmModels.Location = new Point(0, 20);
+        _chooseLlmFolder.AutoSize = false; _chooseLlmFolder.Size = new Size(110, 27); _chooseLlmFolder.Location = new Point(336, 19);
+        _refreshLlm.AutoSize = false; _refreshLlm.Size = new Size(82, 27); _refreshLlm.Location = new Point(450, 19);
+        modelPanel.Controls.AddRange([_llmModels, _chooseLlmFolder, _refreshLlm]);
         _diagram = new CheckBox { Text = "Diagrama de proceso", AutoSize = true, Checked = false, Margin = new Padding(8, 6, 4, 0) };
         _timestamps = new CheckBox { Text = "Marcas de tiempo", AutoSize = true, Checked = false, Margin = new Padding(12, 6, 4, 0) };
+        flow.Controls.Add(modelPanel);
         flow.Controls.Add(Field("Perfil", _profile));
         flow.Controls.Add(Field("Idioma", _language));
         flow.Controls.Add(Field("Carpeta de salida", _output, browse));
         flow.Controls.Add(_diagram);
         flow.Controls.Add(_timestamps);
-        box.Controls.Add(flow);
+        host.Controls.Add(flow, 0, 0);
+        var validation = new GroupBox { Text = "Validación del modelo escogido", Dock = DockStyle.Fill, Padding = new Padding(8, 3, 8, 5) };
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 3 };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 270));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        _validationName = new Label { Text = "Sin modelo", AutoEllipsis = true, Dock = DockStyle.Fill };
+        _validationStatus = new Label { Text = "Sin modelo", Anchor = AnchorStyles.Right };
+        grid.Controls.Add(_validationName, 0, 0);
+        grid.Controls.Add(_validationStatus, 1, 0);
+        _validationPercent = new Label { Text = "0 %", Anchor = AnchorStyles.Right };
+        grid.Controls.Add(_validationPercent, 2, 0);
+        _validationCurrent = new Label { Text = "Seleccione un modelo GGUF para validarlo.", AutoEllipsis = true, Dock = DockStyle.Fill };
+        grid.Controls.Add(_validationCurrent, 0, 1);
+        grid.SetColumnSpan(_validationCurrent, 3);
+        _validationBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 3) };
+        grid.Controls.Add(_validationBar, 0, 2);
+        grid.SetColumnSpan(_validationBar, 3);
+        validation.Controls.Add(grid);
+        host.Controls.Add(validation, 0, 1);
+        box.Controls.Add(host);
         return box;
     }
 
@@ -337,6 +391,183 @@ public sealed class MainForm : Form
         if (dialog.ShowDialog(this) == DialogResult.OK) _output.Text = dialog.SelectedPath;
     }
 
+    private void RestoreModelSettings()
+    {
+        var settings = new ModelSettingsStore(_paths).Load();
+        _llmFolder = settings.Folder;
+        RefreshModelCatalog(settings.ModelPath, startSelection: true);
+    }
+
+    private void ChooseModelFolder()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "Carpeta que contiene los modelos GGUF descargados",
+            SelectedPath = Directory.Exists(_llmFolder) ? _llmFolder : _paths.BaseDirectory
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        _llmFolder = dialog.SelectedPath;
+        new ModelSettingsStore(_paths).Save(new ModelSettings(_llmFolder, null));
+        RefreshModelCatalog(null, startSelection: false);
+    }
+
+    private void RefreshModelCatalog(string? preferredPath = null, bool startSelection = false)
+    {
+        preferredPath ??= _selectedLlmPath;
+        _loadingModels = true;
+        try
+        {
+            _llmModels.Items.Clear();
+            var models = GgufCatalog.Find(_llmFolder);
+            foreach (var model in models) _llmModels.Items.Add(model);
+            var selected = models.FirstOrDefault(m => string.Equals(m.Path, preferredPath, StringComparison.OrdinalIgnoreCase))
+                ?? (startSelection ? models.FirstOrDefault() : null);
+            if (selected is not null)
+            {
+                _llmModels.SelectedItem = selected;
+                _selectedLlmPath = selected.Path;
+            }
+            else
+            {
+                _selectedLlmPath = null;
+                _validationCertificate = null;
+                _validationName.Text = models.Count == 0 ? "Sin modelo" : "Seleccione un modelo";
+                _validationStatus.Text = "Pendiente";
+                _validationCurrent.Text = models.Count == 0
+                    ? "Descargue externamente un archivo GGUF y pulse Elegir carpeta…."
+                    : "Seleccione uno de los modelos encontrados.";
+                _validationBar.Indeterminate = false; _validationBar.Value = 0;
+                _validationPercent.Text = "0 %";
+            }
+        }
+        finally { _loadingModels = false; }
+        if (_selectedLlmPath is not null)
+        {
+            _llmAnalyzer.SetModelPath(_selectedLlmPath);
+            var cached = _modelValidator.FindValidCached(_selectedLlmPath);
+            if (cached is not null) ApplyVerified(_selectedLlmPath, cached);
+            else _ = ValidateSelectedModelAsync(_selectedLlmPath);
+        }
+        UpdateControls();
+    }
+
+    private async Task ModelSelectionChangedAsync()
+    {
+        if (_loadingModels) return;
+        CancelValidation();
+        _validationCertificate = null;
+        _selectedLlmPath = (_llmModels.SelectedItem as LocalGguf)?.Path;
+        _llmAnalyzer.SetModelPath(_selectedLlmPath ?? "");
+        new ModelSettingsStore(_paths).Save(new ModelSettings(_llmFolder, _selectedLlmPath));
+        ResetValidationPanel();
+        UpdateControls();
+        if (_selectedLlmPath is not null) await ValidateSelectedModelAsync(_selectedLlmPath);
+    }
+
+    private void CancelValidation()
+    {
+        _validationGeneration++;
+        _validationCts?.Cancel();
+        _validationCts?.Dispose();
+        _validationCts = null;
+        _validationTask = null;
+    }
+
+    private async Task ValidateSelectedModelAsync(string path)
+    {
+        CancelValidation();
+        var generation = _validationGeneration;
+        var cts = new CancellationTokenSource();
+        _validationCts = cts;
+        _validationCertificate = null;
+        _selectedLlmPath = path;
+        _llmAnalyzer.SetModelPath(path);
+        _validationName.Text = Path.GetFileName(path);
+        _validationStatus.Text = "Validando";
+        _validationCurrent.Text = "Preparando validación del modelo…";
+        _validationPercentValue = 0;
+        _validationPercent.Text = "0 %";
+        _validationBar.Value = 0;
+        _validationBar.Indeterminate = true;
+        UpdateControls();
+        var progress = new Progress<ValidationProgress>(value =>
+        {
+            if (generation == _validationGeneration && string.Equals(value.ModelPath, _selectedLlmPath, StringComparison.OrdinalIgnoreCase))
+                ApplyValidationProgress(value);
+        });
+        try
+        {
+            var task = Task.Run(() => _modelValidator.ValidateAsync(path, progress, cts.Token), cts.Token);
+            _validationTask = task;
+            var certificate = await task;
+            if (generation != _validationGeneration) return;
+            _certificateStore.Save(certificate);
+            ApplyVerified(path, certificate);
+        }
+        catch (OperationCanceledException) { if (generation == _validationGeneration) MarkValidationCancelled(); }
+        catch (Exception ex)
+        {
+            if (generation != _validationGeneration) return;
+            await _store.AppendLogAsync(Guid.Empty, $"Validación de modelo falló para {path}: {ex.Message}", CancellationToken.None);
+            _validationStatus.Text = "No apto";
+            _validationCurrent.Text = ex.Message.Length <= 150 ? ex.Message : ex.Message[..147] + "…";
+            _validationBar.Indeterminate = false;
+            _validationBar.Value = (int)Math.Clamp(_validationPercentValue, 0, 100);
+        }
+        finally
+        {
+            if (generation == _validationGeneration) { _validationTask = null; UpdateControls(); }
+        }
+    }
+
+    private void ApplyValidationProgress(ValidationProgress value)
+    {
+        _validationPercentValue = Math.Clamp(value.Percent, 0, 100);
+        _validationName.Text = Path.GetFileName(value.ModelPath);
+        _validationStatus.Text = value.Status;
+        _validationCurrent.Text = value.Message;
+        _validationPercent.Text = $"{_validationPercentValue:0} %";
+        _validationBar.Value = (int)_validationPercentValue;
+        _validationBar.Indeterminate = value.Indeterminate;
+    }
+
+    private void ApplyVerified(string path, ModelValidationCertificate certificate)
+    {
+        _validationCertificate = certificate;
+        _validationPercentValue = 100;
+        _validationName.Text = Path.GetFileName(path);
+        _validationStatus.Text = "Verificado";
+        _validationCurrent.Text = "Apto para resumen, diagrama y entregables";
+        _validationPercent.Text = "100 %";
+        _validationBar.Indeterminate = false;
+        _validationBar.Value = 100;
+        UpdateControls();
+    }
+
+    private void ResetValidationPanel()
+    {
+        _validationPercentValue = 0;
+        _validationName.Text = _selectedLlmPath is null ? "Sin modelo" : Path.GetFileName(_selectedLlmPath);
+        _validationStatus.Text = _selectedLlmPath is null ? "Sin modelo" : "Pendiente";
+        _validationCurrent.Text = _selectedLlmPath is null ? "Seleccione un modelo GGUF." : "Se validará la compatibilidad antes de procesar.";
+        _validationPercent.Text = "0 %";
+        _validationBar.Indeterminate = false;
+        _validationBar.Value = 0;
+    }
+
+    private void MarkValidationCancelled()
+    {
+        _validationStatus.Text = "Cancelada";
+        _validationCurrent.Text = "La validación se canceló y no emitió certificado.";
+        _validationBar.Indeterminate = false;
+        _validationBar.Value = (int)_validationPercentValue;
+    }
+
+    private bool HasValidModelCertificate() =>
+        _selectedLlmPath is not null && _validationCertificate?.IsValidFor(
+            _selectedLlmPath, _modelValidator.ToolFingerprint,
+            ModelCompatibilityValidator.ValidatorVersion, ModelCompatibilityValidator.SchemaVersion) == true;
+
     private JobRecord? SelectedJob => _videoList.SelectedItems.Count == 0 ? null : _videoList.SelectedItems[0].Tag as JobRecord;
 
     private void RefreshJobs(Guid? selectedId = null)
@@ -392,6 +623,11 @@ public sealed class MainForm : Form
     private async Task StartQueueAsync()
     {
         if (_runTask is not null) return;
+        if (!HasValidModelCertificate())
+        {
+            _messageStatus.Text = "Seleccione y valide un modelo GGUF antes de iniciar.";
+            return;
+        }
         var next = SelectedJob is { Status: not JobStatus.Listo } selected
             ? selected
             : _jobs.FirstOrDefault(j => j.Status is not JobStatus.Listo);
@@ -555,7 +791,7 @@ public sealed class MainForm : Form
         if (_start is null) return;
         var selected = SelectedJob;
         var running = _runTask is not null;
-        _start.Enabled = !running && _jobs.Any(j => j.Status is not JobStatus.Listo);
+        _start.Enabled = !running && HasValidModelCertificate() && _jobs.Any(j => j.Status is not JobStatus.Listo);
         _pause.Enabled = running && _pauseRequested == false;
         _cancel.Enabled = running;
         _remove.Enabled = !running && selected is not null;
