@@ -156,7 +156,7 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
-        Assert.EndsWith("Build Omicron", info.Version);
+        Assert.EndsWith("Build Pi", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
         Assert.Contains("Whisper large-v3-turbo", info.TechStack);
@@ -190,6 +190,7 @@ public sealed class CoreTests
     public void Model_validation_weights_are_milestones_that_sum_one_hundred()
     {
         Assert.Equal(100, ModelValidationProgress.TotalWeight);
+        Assert.Equal("summary-v4+process-v5+outputs-v2", ModelCompatibilityValidator.SchemaVersion);
         var previous = 0d;
         foreach (var check in Enum.GetValues<ValidationCheck>())
         {

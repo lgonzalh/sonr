@@ -76,7 +76,7 @@ internal static class PortableResources
 
     private static bool ExternalResourcesAvailable(AppPaths paths) =>
         File.Exists(Path.Combine(paths.ModelsDirectory, "whisper", "model.bin")) &&
-        File.Exists(Path.Combine(paths.ToolsDirectory, "llama", "llama-cli.exe")) &&
+        File.Exists(Path.Combine(paths.ToolsDirectory, "llama", "llama-server.exe")) &&
         File.Exists(Path.Combine(paths.RuntimeDirectory, "python", "python.exe")) &&
         File.Exists(Path.Combine(paths.ToolsDirectory, "ffmpeg.exe")) &&
         File.Exists(Path.Combine(paths.BaseDirectory, "worker", "transcribir.py"));

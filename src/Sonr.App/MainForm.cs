@@ -77,7 +77,7 @@ public sealed class MainForm : Form
         UpdateMetrics();
         RestoreModelSettings();
         FormClosing += MainForm_FormClosing;
-        FormClosed += (_, _) => { _validationCts?.Cancel(); _validationCts?.Dispose(); _validationTooltip.Dispose(); _metricsTimer.Stop(); _metricsTimer.Dispose(); _microTimer.Stop(); _microTimer.Dispose(); _metrics.Dispose(); _paths.CleanupSession(); };
+        FormClosed += (_, _) => { _validationCts?.Cancel(); _validationCts?.Dispose(); _validationTooltip.Dispose(); _llmAnalyzer.Dispose(); _metricsTimer.Stop(); _metricsTimer.Dispose(); _microTimer.Stop(); _microTimer.Dispose(); _metrics.Dispose(); _paths.CleanupSession(); };
         DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         DragDrop += async (_, e) => await AddFilesAsync((string[])e.Data!.GetData(DataFormats.FileDrop)!);
         UpdateControls();

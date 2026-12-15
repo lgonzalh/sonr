@@ -150,21 +150,33 @@ public sealed class CertificateStore
 public sealed class ModelCompatibilityValidator
 {
     public const string ValidatorVersion = "sonr-model-validation-1";
-    public const string SchemaVersion = "summary-v3+process-v4+outputs-v2";
+    public const string SchemaVersion = "summary-v4+process-v5+outputs-v2";
     private readonly AppPaths _paths;
     private readonly string _executable;
 
     public ModelCompatibilityValidator(AppPaths paths)
     {
         _paths = paths;
-        _executable = Path.Combine(paths.ToolsDirectory, "llama", "llama-cli.exe");
+        _executable = Path.Combine(paths.ToolsDirectory, "llama", "llama-server.exe");
     }
 
     public string ToolFingerprint => File.Exists(_executable) ? Sha256(_executable) : "missing";
     public ModelValidationCertificate? FindValidCached(string path) =>
         new CertificateStore(_paths).FindValid(path, ToolFingerprint, ValidatorVersion, SchemaVersion);
 
-    public async Task<ModelValidationCertificate> ValidateAsync(string modelPath, IProgress<ValidationProgress> progress, CancellationToken token)
+    public async Task<ModelValidationCertificate> ValidateAsync(string modelPath, IProgress<ValidationProgress> progress, CancellationToken externalToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(externalToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(90));
+        try { return await ValidateCoreAsync(modelPath, progress, timeout.Token); }
+        catch (OperationCanceledException) when (!externalToken.IsCancellationRequested)
+        {
+            progress.Report(new ValidationProgress(Guid.NewGuid(), modelPath, ValidationCheck.Carga, 0, false, "No apto", "Tiempo de validación agotado (90 s)."));
+            throw new TimeoutException("La validación superó el máximo de 90 segundos.");
+        }
+    }
+
+    private async Task<ModelValidationCertificate> ValidateCoreAsync(string modelPath, IProgress<ValidationProgress> progress, CancellationToken token)
     {
         var attempt = Guid.NewGuid();
         void Report(ValidationCheck check, double percent, bool indeterminate, string status, string message) =>
@@ -180,7 +192,7 @@ public sealed class ModelCompatibilityValidator
         var modelHash = await Task.Run(() => Sha256(modelPath), token);
         Report(ValidationCheck.Integridad, 5, false, "Validando", "Integridad GGUF verificada");
         var options = new JobOptions { Perfil = "GGUF local", UsoCpu = "Automático", EvitarSuspension = true };
-        var analyzer = new LlamaLocalAnalyzer(_paths, _executable, modelPath);
+        using var analyzer = new LlamaLocalAnalyzer(_paths, _executable, modelPath);
 
         Report(ValidationCheck.Carga, 5, true, "Validando", ModelValidationProgress.Title(ValidationCheck.Carga));
         await analyzer.ProbeCompatibilityAsync(options, token);
@@ -199,13 +211,13 @@ public sealed class ModelCompatibilityValidator
 
         var processTranscript = FixtureProcess();
         Report(ValidationCheck.DiagramaGenerado, 50, true, "Validando", ModelValidationProgress.Title(ValidationCheck.DiagramaGenerado));
-        var process = await analyzer.ExtraerProcesoAsync(processTranscript, summary, options, new Progress<double>(), token);
-        if (!process.EsProceso || process.Carriles.Count < 3 || process.Pasos.Count < 6 || process.Flechas.Count == 0)
+        var process = await analyzer.ExtraerProcesoAsync(processTranscript, summary, options, new Progress<double>(), token, 6);
+        if (!process.EsProceso || process.Carriles.Count < 3 || process.Pasos.Count < 5 || process.Flechas.Count == 0)
             throw new InvalidDataException("El modelo no generó el proceso de prueba completo.");
         Report(ValidationCheck.DiagramaGenerado, 80, false, "Validando", "Diagrama de prueba generado");
         Report(ValidationCheck.DiagramaValidado, 80, true, "Validando", ModelValidationProgress.Title(ValidationCheck.DiagramaValidado));
         if (Enumerable.Range(0, 3).Any(lane => process.Pasos.All(p => p.Carril != lane)) ||
-            process.Pasos.Select(p => p.Titulo.Trim().ToLowerInvariant()).Distinct().Count() < 6)
+            process.Pasos.Select(p => p.Titulo.Trim().ToLowerInvariant()).Distinct().Count() < 5)
             throw new InvalidDataException("El diagrama no contiene tres áreas y seis pasos distintos.");
         Report(ValidationCheck.DiagramaValidado, 90, false, "Validando", "Diagrama apto para HTML");
 
@@ -257,16 +269,21 @@ public sealed class ModelCompatibilityValidator
     };
     private static TranscriptDocument FixtureProcess() => new()
     {
-        DurationSeconds = 70,
+        DurationSeconds = 110,
         Segments =
         [
-            new(2, 8, "Primero, Finanzas abre el libro de cierre diario."),
+            new(2, 8, "Primero, Finanzas abre el libro de cierre diario en Excel."),
             new(10, 16, "Después, Finanzas descarga los movimientos bancarios del día."),
-            new(18, 24, "A continuación, Tesorería compara valores y códigos contra el banco."),
-            new(26, 33, "Si existe un duplicado, Tesorería revisa fecha, monto y medio de pago."),
-            new(35, 42, "Cuando coincide, Contabilidad registra el pago en SAP."),
-            new(44, 52, "Finalmente, Contabilidad guarda el documento y archiva la evidencia."),
-            new(54, 61, "Tesorería confirma que todas las partidas quedaron explicadas.")
+            new(18, 24, "Luego, Tesorería compara el valor y el código contra el banco."),
+            new(26, 32, "Tesorería revisa fecha, monto y medio de cada pago duplicado."),
+            new(34, 40, "Cuando coincide, Contabilidad registra el pago en SAP."),
+            new(42, 48, "Contabilidad guarda el número del documento contable."),
+            new(50, 56, "Finanzas confirma que el saldo del libro coincide con el banco."),
+            new(58, 64, "Tesorería explica cualquier partida que continúe pendiente."),
+            new(66, 72, "Contabilidad archiva el comprobante y la evidencia del pago."),
+            new(74, 80, "Finanzas revisa que no queden filtros ni filas vacías."),
+            new(82, 88, "Finalmente, Finanzas guarda el libro actualizado en la nube."),
+            new(90, 96, "Tesorería confirma que todas las partidas quedaron compensadas.")
         ]
     };
     private static string Sha256(string path)

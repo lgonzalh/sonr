@@ -69,7 +69,7 @@ $required = @(
     'worker\transcribir.py',
     'herramientas\ffmpeg.exe',
     'herramientas\ffprobe.exe',
-    'herramientas\llama\llama-cli.exe',
+    'herramientas\llama\llama-server.exe',
     'runtime\python\python.exe',
     'modelos\whisper\model.bin'
 )
@@ -87,8 +87,11 @@ if ($bitmap.GetPixel(0, 0).A -eq 0 -and $bitmap.GetPixel([int]($bitmap.Width / 2
 $bitmap.Dispose()
 $icon.Dispose()
 
-$networking = rg -n 'HttpClient|WebClient|TcpClient|UdpClient|Socket' src --glob '*.cs' --glob '*.py' 2>$null
+$networking = rg -n 'HttpClient|WebClient|TcpClient|UdpClient|Socket' src --glob '*.cs' --glob '*.py' --glob '!LocalLlmAnalyzer.cs' 2>$null
 if ($LASTEXITCODE -eq 0) { throw "Se encontró código de red no permitido: $networking" }
+if (-not (Select-String -LiteralPath 'src\Sonr.Core\LocalLlmAnalyzer.cs' -Pattern '127\.0\.0\.1' -Quiet)) {
+    throw 'El único cliente HTTP permitido debe estar limitado a 127.0.0.1.'
+}
 $parakeet = Get-ChildItem modelos,worker,runtime -Recurse -ErrorAction SilentlyContinue |
     Where-Object Name -match 'parakeet|sherpa'
 if ($parakeet) { throw 'Parakeet o Sherpa-ONNX siguen presentes en los recursos portables.' }

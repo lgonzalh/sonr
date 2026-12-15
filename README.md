@@ -25,9 +25,21 @@ No se guardan en esa carpeta archivos de análisis, hashes, revisión, bitácora
 
 ## Portable
 
-`aplicacion_exe` contiene exclusivamente `sonr.exe`. El ejecutable incorpora .NET, FFmpeg, Python, Whisper large-v3-turbo y `llama.cpp`, pero no incluye modelos de lenguaje. Los GGUF se descargan externamente, nunca desde Sonr, y pueden residir en cualquier carpeta local. Si el ejecutable se copia solo a otra ubicación, la primera ejecución prepara sus componentes y después permite escoger la carpeta de modelos.
+`aplicacion_exe` contiene exclusivamente `sonr.exe`. El ejecutable incorpora .NET, FFmpeg, Python, Whisper large-v3-turbo, `llama-server.exe` y `llama-cli.exe`, pero no incluye modelos de lenguaje. Los GGUF se descargan externamente, nunca desde Sonr, y pueden residir en cualquier carpeta local. Si el ejecutable se copia solo a otra ubicación, la primera ejecución prepara sus componentes y después permite escoger la carpeta de modelos.
 
-La validación del modelo es obligatoria antes de habilitar Iniciar. Comprueba el GGUF, carga el modelo, genera un resumen y un diagrama de prueba, valida su contenido y construye TXT, DOCX y HTML temporales. La barra muestra el porcentaje exacto por hitos: 5, 10, 30, 5, 30, 10, 5 y 5 por ciento. El certificado queda ligado al archivo, `llama-cli` y los esquemas vigentes.
+La validación del modelo es obligatoria antes de habilitar Iniciar. Comprueba el GGUF, carga el modelo, genera un resumen y un diagrama de prueba, valida su contenido y construye TXT, DOCX y HTML temporales. La barra muestra el porcentaje exacto por hitos: 5, 10, 30, 5, 30, 10, 5 y 5 por ciento. El certificado queda ligado al archivo, `llama-server.exe` y los esquemas vigentes.
+
+## Modelos GGUF recomendados
+
+Los archivos deben descargarse externamente y no forman parte del portable:
+
+| Prioridad | GGUF | Uso |
+|---|---|---|
+| Principal | Qwen3.5-2B Instruct Q4_K_M | Equilibrio para equipos de 16 GB; razonamiento desactivado durante las solicitudes |
+| Respaldo | Qwen3.5-4B Instruct Q4_K_M | Mayor fidelidad, más memoria y tiempo |
+| Alternativa | Gemma 4 E2B Instruct Q4_K_M | Alternativa con buen español |
+
+Granite 4.2 3B, LFM3 1.7B y Phi-4 mini no superaron las pruebas de tareas de Sonr y no se recomiendan para esta aplicación. Los tamaños y requisitos deben comprobarse en el archivo GGUF real descargado.
 
 Las carpetas `runtime`, `modelos`, `herramientas` y `worker` de la raíz son recursos de construcción y desarrollo. `scripts\verificar.ps1` ejecuta las pruebas, crea el contenedor y reconstruye el sobre autocontenido. Los binarios pesados están excluidos de Git.
 
