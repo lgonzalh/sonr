@@ -127,7 +127,7 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
-        Assert.EndsWith("Build Gamma", info.Version);
+        Assert.EndsWith("Build Delta", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
         Assert.Contains("Whisper large-v3-turbo", info.TechStack);
@@ -142,6 +142,16 @@ public sealed class CoreTests
         var paths = new AppPaths(app);
         Assert.Equal(temp.Path, paths.BaseDirectory);
         Assert.Equal(Path.Combine(temp.Path, "datos"), paths.DataDirectory);
+    }
+
+    [Fact]
+    public void Process_metrics_sample_real_sonr_memory_and_valid_cpu()
+    {
+        using var provider = new ProcessTreeMetricsProvider();
+        var sample = provider.Sample();
+        Assert.True(sample.WorkingSetGb > 0);
+        Assert.True(sample.ChildrenGb >= 0);
+        Assert.InRange(sample.CpuPercent, 0, 100);
     }
 
     [Fact]
@@ -160,6 +170,8 @@ public sealed class CoreTests
                 Assert.DoesNotContain("Revisar con el video…", buttons);
                 Assert.DoesNotContain("Marcar aprobado…", buttons);
                 Assert.Contains("Abrir carpeta", buttons);
+                Assert.DoesNotContain("—", ((ToolStripStatusLabel)GetField(form, "_cpuStatus")!).Text);
+                Assert.DoesNotContain("—", ((ToolStripStatusLabel)GetField(form, "_ramStatus")!).Text);
                 Assert.DoesNotContain("Uso de CPU", Descendants(form).OfType<Label>().Select(l => l.Text));
                 Assert.DoesNotContain("Evitar que Windows se suspenda mientras procesa", Descendants(form).OfType<CheckBox>().Select(c => c.Text));
                 Assert.DoesNotContain(Descendants(form).OfType<Label>(), l => l.Text.StartsWith("Etapas:"));

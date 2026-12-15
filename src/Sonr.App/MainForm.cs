@@ -11,6 +11,8 @@ public sealed class MainForm : Form
     private readonly FfmpegExtractor _extractor;
     private readonly MediaTools _tools;
     private readonly MeetingProcessor _processor;
+    private readonly IProcessMetricsProvider _metrics = new ProcessTreeMetricsProvider();
+    private readonly System.Windows.Forms.Timer _metricsTimer = new() { Interval = 1000 };
     private readonly List<JobRecord> _jobs = [];
     private readonly Dictionary<Guid, DateTimeOffset> _started = [];
 
@@ -49,8 +51,12 @@ public sealed class MainForm : Form
         _processor.ProgressChanged += (_, snapshot) => UpdateProgress(snapshot);
 
         BuildWindow();
+        _metricsTimer.Tick += (_, _) => UpdateMetrics();
+        _metricsTimer.Start();
+        UpdateMetrics();
         Load += async (_, _) => await RestoreJobsAsync();
         FormClosing += MainForm_FormClosing;
+        FormClosed += (_, _) => { _metricsTimer.Stop(); _metricsTimer.Dispose(); _metrics.Dispose(); };
         DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         DragDrop += async (_, e) => await AddFilesAsync((string[])e.Data!.GetData(DataFormats.FileDrop)!);
         UpdateControls();
@@ -79,8 +85,8 @@ public sealed class MainForm : Form
         var status = new StatusStrip { Dock = DockStyle.Fill, SizingGrip = false, BackColor = SystemColors.Control };
         _event = new ToolStripStatusLabel("100 % local · sin conexión") { AutoSize = false, Width = 185, TextAlign = ContentAlignment.MiddleLeft };
         _engineStatus = new ToolStripStatusLabel("Motor: Whisper large-v3-turbo · CPU") { AutoSize = false, Width = 290 };
-        _ramStatus = new ToolStripStatusLabel("RAM: —") { AutoSize = false, Width = 95 };
-        _cpuStatus = new ToolStripStatusLabel("CPU: —") { AutoSize = false, Width = 90 };
+        _ramStatus = new ToolStripStatusLabel("RAM: calculando") { AutoSize = false, Width = 175 };
+        _cpuStatus = new ToolStripStatusLabel("CPU: calculando") { AutoSize = false, Width = 125 };
         _messageStatus = new ToolStripStatusLabel("") { Spring = true, TextAlign = ContentAlignment.MiddleRight };
         _aboutStatus = new ToolStripStatusLabel("ⓘ Acerca de") { IsLink = true, LinkBehavior = LinkBehavior.HoverUnderline, ToolTipText = "Acerca de Sonr", Alignment = ToolStripItemAlignment.Right };
         _aboutStatus.Click += (_, _) => ShowAbout(!_about.Visible);
@@ -309,6 +315,7 @@ public sealed class MainForm : Form
         _times.Text = "Transcurrido — · Restante ≈ — · Fin estimado — · Velocidad —";
         _resultStatus.Text = "Seleccione un video";
         _messageStatus.Text = "Lista limpia; los resultados guardados no se borraron";
+        UpdateMetrics();
     }
 
     private void ChooseOutput()
@@ -490,7 +497,6 @@ public sealed class MainForm : Form
             var remaining = EstimateRemainingTotal(active, speed);
             var end = DateTime.Now.Add(remaining).ToString("HH:mm");
             _times.Text = $"Transcurrido {TimeText.Clock(elapsed.TotalSeconds)} · Restante ≈ {TimeText.Duration(remaining)} · Fin estimado {end} · Velocidad {speed:0.0}× tiempo real";
-            _ramStatus.Text = $"RAM: {Environment.WorkingSet / 1073741824d:0.0} GB";
         }
         RefreshJobs(job?.Id);
     }
@@ -532,6 +538,21 @@ public sealed class MainForm : Form
     {
         try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
         catch (Exception ex) { _messageStatus.Text = "No se pudo abrir: " + ex.Message; }
+    }
+
+    private void UpdateMetrics()
+    {
+        try
+        {
+            var sample = _metrics.Sample();
+            _ramStatus.Text = $"RAM: {sample.WorkingSetGb:0.0} GB · hijos {sample.ChildrenGb:0.0} GB";
+            _cpuStatus.Text = $"CPU: {sample.CpuPercent:0} %";
+        }
+        catch
+        {
+            _ramStatus.Text = "RAM: no disponible";
+            _cpuStatus.Text = "CPU: no disponible";
+        }
     }
 
     private void BlockSleep()
