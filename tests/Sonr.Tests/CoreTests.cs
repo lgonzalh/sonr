@@ -55,8 +55,11 @@ public sealed class CoreTests
         var html = await File.ReadAllTextAsync(result.Html!);
         Assert.Contains("createElementNS", html);
         Assert.Contains("Expandir carriles", html);
-        Assert.Contains("showModal", html);
-        Assert.Contains("toDataURL('image/png')", html);
+        Assert.Contains("class=\"popover\"", html);
+        Assert.Contains("toBlob", html);
+        Assert.Contains("var C =", html);
+        Assert.Contains("\"boxes\":[", html);
+        Assert.Contains("\"arrows\":[", html);
         Assert.Contains("data:image/png;base64,AAAA", html);
         Assert.DoesNotContain("analisis.json", string.Join("|", Directory.GetFiles(result.Directory)));
     }
@@ -194,6 +197,58 @@ public sealed class CoreTests
         var process = await analyzer.ExtraerProcesoAsync(transcript, summary, options, new Progress<double>(), default);
         Assert.True(process.EsProceso);
         Assert.NotEmpty(process.Pasos);
+    }
+
+    [Fact]
+    public async Task Real_dayana_transcript_produces_content_based_summary_and_horizontal_process()
+    {
+        if (Environment.GetEnvironmentVariable("SONR_RUN_REAL_RESULTS") != "1") return;
+        var root = new DirectoryInfo(Environment.CurrentDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "datos", "trabajos", "9b178ef429144e93b7357d33e7c3555d", "transcripcion.json")))
+            root = root.Parent;
+        if (root is null) return;
+        var transcriptPath = Path.Combine(root.FullName, "datos", "trabajos", "9b178ef429144e93b7357d33e7c3555d", "transcripcion.json");
+        if (!File.Exists(transcriptPath)) return;
+        var transcript = System.Text.Json.JsonSerializer.Deserialize<TranscriptDocument>(await File.ReadAllTextAsync(transcriptPath),
+            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        var analyzer = new LlamaLocalAnalyzer(new AppPaths(root.FullName));
+        var options = new JobOptions { UsoCpu = "Máximo" };
+        var cacheDirectory = Path.Combine(root.FullName, "datos", "pruebas");
+        Directory.CreateDirectory(cacheDirectory);
+        var summaryCache = Path.Combine(cacheDirectory, "dayana-resumen-qwen.json");
+        var jsonOptions = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        var summary = File.Exists(summaryCache)
+            ? System.Text.Json.JsonSerializer.Deserialize<ResumenTranscripcion>(await File.ReadAllTextAsync(summaryCache), jsonOptions)!
+            : await analyzer.ResumirAsync(transcript, options, new Progress<double>(), default);
+        if (!File.Exists(summaryCache))
+            await File.WriteAllTextAsync(summaryCache, System.Text.Json.JsonSerializer.Serialize(summary));
+        else
+            LlamaLocalAnalyzer.NormalizarResumenDesdeCache(summary, transcript);
+        Assert.True(summary.Resumen.Length > 80);
+        Assert.DoesNotContain(summary.Resumen.Trim().Trim('.'), "...");
+        Assert.NotEmpty(summary.Hitos);
+        Assert.NotEmpty(summary.PuntosClave);
+        var processCache = Path.Combine(cacheDirectory, "dayana-proceso-qwen.json");
+        var process = File.Exists(processCache)
+            ? System.Text.Json.JsonSerializer.Deserialize<ProcesoDocumento>(await File.ReadAllTextAsync(processCache), jsonOptions)!
+            : await analyzer.ExtraerProcesoAsync(transcript, summary, options, new Progress<double>(), default);
+        if (File.Exists(processCache))
+            LlamaLocalAnalyzer.NormalizarProcesoDesdeCache(process, transcript);
+        else
+            await File.WriteAllTextAsync(processCache, System.Text.Json.JsonSerializer.Serialize(process));
+        Assert.True(process.EsProceso);
+        Assert.InRange(process.Carriles.Count, 2, 4);
+        Assert.InRange(process.Pasos.Count, 3, 12);
+        Assert.DoesNotContain(process.Pasos, p => p.Titulo.Trim().Trim('.') == "" || p.Titulo.Trim('.') == "...");
+        Assert.NotEmpty(process.Flechas);
+        Assert.Contains(process.Flechas, f => f.Tipo == "flujo");
+        var job = System.Text.Json.JsonSerializer.Deserialize<JobRecord>(
+            await File.ReadAllTextAsync(Path.Combine(root.FullName, "datos", "trabajos", "9b178ef429144e93b7357d33e7c3555d", "trabajo.json")),
+            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        job.Options = job.Options with { GenerarDiagrama = true, MarcasTiempo = true };
+        var outputs = await MeetingOutputs.GenerateAsync(job, transcript, summary, process, Path.Combine(root.FullName, "resultados"), "data:image/png;base64,AAAA", default);
+        Assert.True(File.Exists(outputs.Docx));
+        Assert.True(File.Exists(outputs.Html));
     }
 
     private static object? GetField(object target, string name) =>
