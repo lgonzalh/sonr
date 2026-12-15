@@ -520,10 +520,13 @@ public sealed class MainForm : Form
         _add.Enabled = !running;
         var ready = selected is { Status: JobStatus.Listo };
         _openFolder.Enabled = ready;
-        _resultStatus.Text = selected is null ? "Seleccione un video" :
-            selected.Status == JobStatus.Error ? selected.Error ?? "Error" :
-            StatusText(selected);
+        _resultStatus.Text = ResultLabel(selected);
     }
+
+    private static string ResultLabel(JobRecord? selected) =>
+        selected is null ? "Seleccione un video" :
+        selected.Status == JobStatus.Error ? selected.Error ?? "Error" :
+        selected.Status == JobStatus.Listo ? "Listo" : "";
 
     private void OpenOutput(string file)
     {
