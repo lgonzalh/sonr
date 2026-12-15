@@ -149,7 +149,7 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
-        Assert.EndsWith("Build Theta", info.Version);
+        Assert.EndsWith("Build Iota", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
         Assert.Contains("Whisper large-v3-turbo", info.TechStack);
@@ -174,6 +174,27 @@ public sealed class CoreTests
         Assert.True(sample.WorkingSetGb > 0);
         Assert.True(sample.ChildrenGb >= 0);
         Assert.InRange(sample.CpuPercent, 0, 100);
+    }
+
+    [Fact]
+    public void Session_queue_is_removed_on_restart_but_finished_outputs_survive()
+    {
+        using var temp = new TempDirectory();
+        var previous = new AppPaths(temp.Path);
+        previous.EnsureCreated();
+        File.WriteAllText(Path.Combine(previous.JobsDirectory, "punto-de-control.json"), "{}");
+        Directory.CreateDirectory(previous.DefaultOutputDirectory);
+        var finished = Path.Combine(previous.DefaultOutputDirectory, "terminado.txt");
+        File.WriteAllText(finished, "resultado terminado");
+
+        var current = new AppPaths(temp.Path);
+        current.EnsureCreated();
+        Assert.False(Directory.Exists(previous.SessionDirectory));
+        Assert.True(File.Exists(finished));
+        File.WriteAllText(Path.Combine(current.JobsDirectory, "sesion.json"), "{}");
+        current.CleanupSession();
+        Assert.False(Directory.Exists(current.SessionDirectory));
+        Assert.True(File.Exists(finished));
     }
 
     [Fact]

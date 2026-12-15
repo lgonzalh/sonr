@@ -6,8 +6,10 @@ public sealed class AppPaths
 {
     public string BaseDirectory { get; }
     public string DataDirectory => Path.Combine(BaseDirectory, "datos");
-    public string JobsDirectory => Path.Combine(DataDirectory, "trabajos");
-    public string TempDirectory => Path.Combine(DataDirectory, "temporal");
+    public string SessionsDirectory => Path.Combine(DataDirectory, "sesiones");
+    public string SessionDirectory { get; }
+    public string JobsDirectory => Path.Combine(SessionDirectory, "trabajos");
+    public string TempDirectory => Path.Combine(SessionDirectory, "temporal");
     public string LogsDirectory => Path.Combine(DataDirectory, "logs");
     public string DefaultOutputDirectory => Path.Combine(BaseDirectory, "resultados");
     public string ModelsDirectory => Path.Combine(BaseDirectory, "modelos");
@@ -26,15 +28,23 @@ public sealed class AppPaths
             "aplicacion_exe", StringComparison.OrdinalIgnoreCase)
             ? Directory.GetParent(executableDirectory)?.FullName ?? executableDirectory
             : executableDirectory;
+        SessionDirectory = Path.Combine(SessionsDirectory, $"{Environment.ProcessId}-{Guid.NewGuid():N}");
     }
 
     public void EnsureCreated()
     {
-        foreach (var path in new[] { DataDirectory, JobsDirectory, TempDirectory, LogsDirectory, DefaultOutputDirectory })
+        Directory.CreateDirectory(DataDirectory);
+        // Las colas son de sesión: al arrancar se descartan restos de ejecuciones anteriores.
+        if (Directory.Exists(SessionsDirectory)) Directory.Delete(SessionsDirectory, true);
+        foreach (var path in new[] { JobsDirectory, TempDirectory, LogsDirectory, DefaultOutputDirectory })
             Directory.CreateDirectory(path);
     }
 
     public string JobDirectory(Guid id) => Path.Combine(JobsDirectory, id.ToString("N"));
+    public void CleanupSession()
+    {
+        if (Directory.Exists(SessionDirectory)) Directory.Delete(SessionDirectory, true);
+    }
 }
 
 public sealed class JobStore

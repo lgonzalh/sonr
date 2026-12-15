@@ -54,9 +54,8 @@ public sealed class MainForm : Form
         _metricsTimer.Tick += (_, _) => UpdateMetrics();
         _metricsTimer.Start();
         UpdateMetrics();
-        Load += async (_, _) => await RestoreJobsAsync();
         FormClosing += MainForm_FormClosing;
-        FormClosed += (_, _) => { _metricsTimer.Stop(); _metricsTimer.Dispose(); _metrics.Dispose(); };
+        FormClosed += (_, _) => { _metricsTimer.Stop(); _metricsTimer.Dispose(); _metrics.Dispose(); _paths.CleanupSession(); };
         DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         DragDrop += async (_, e) => await AddFilesAsync((string[])e.Data!.GetData(DataFormats.FileDrop)!);
         UpdateControls();
@@ -324,16 +323,6 @@ public sealed class MainForm : Form
         if (dialog.ShowDialog(this) == DialogResult.OK) _output.Text = dialog.SelectedPath;
     }
 
-    private async Task RestoreJobsAsync()
-    {
-        foreach (var job in await _store.LoadAllAsync())
-        {
-            if (job.Status is JobStatus.Procesando or JobStatus.EnCola) { job.Status = JobStatus.Pausado; await _store.SaveJobAsync(job); }
-            _jobs.Add(job);
-        }
-        RefreshJobs();
-    }
-
     private JobRecord? SelectedJob => _videoList.SelectedItems.Count == 0 ? null : _videoList.SelectedItems[0].Tag as JobRecord;
 
     private void RefreshJobs(Guid? selectedId = null)
@@ -573,8 +562,15 @@ public sealed class MainForm : Form
     private async void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
     {
         if (_allowClose || _runTask is null) return;
+        if (MessageBox.Show(this,
+            "Hay un procesamiento activo. Si sale ahora se cancelará y se descartarán sus puntos de control temporales. Los resultados ya terminados no se borrarán.\n\n¿Desea salir?",
+            "Cerrar Sonr", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+        {
+            e.Cancel = true;
+            return;
+        }
         e.Cancel = true;
-        _pauseRequested = true;
+        _pauseRequested = false;
         _cts?.Cancel();
         await _runTask;
         _allowClose = true;
