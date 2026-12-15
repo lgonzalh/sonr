@@ -1,0 +1,17 @@
+# Artefactos portables y dependencias pesadas: se reconstruyen con scripts/verificar.ps1
+/aplicacion_exe/
+/artefactos/
+/datos/
+/resultados/
+/modelos/
+/runtime/
+/herramientas/
+/worker/
+/graft/
+
+# Salidas de compilación y pruebas
+**/bin/
+**/obj/
+TestResults/
+*.user
+.vs/

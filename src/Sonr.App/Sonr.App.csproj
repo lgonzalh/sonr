@@ -1,0 +1,34 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sonr.Core\Sonr.Core.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>sonr</AssemblyName>
+    <RootNamespace>Sonr.App</RootNamespace>
+    <ApplicationIcon>..\..\assets\sonr.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <Version>0.1.0</Version>
+    <Authors>Luis Gonzalez</Authors>
+    <Product>Sonr</Product>
+    <Description>Transcripción y documentación local de reuniones.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\assets\sonr.jpg" LogicalName="sonr.jpg" />
+    <EmbeddedResource Include="..\..\assets\favicon.png" LogicalName="favicon.png" />
+    <EmbeddedResource Include="..\..\assets\luis.jpg" LogicalName="luis.jpg" />
+    <EmbeddedResource Include="..\..\assets\whatsapp.png" LogicalName="whatsapp.png" />
+    <EmbeddedResource Include="..\..\assets\outlook.png" LogicalName="outlook.png" />
+    <EmbeddedResource Include="..\..\assets\github.png" LogicalName="github.png" />
+    <EmbeddedResource Include="..\..\assets\linkedin.png" LogicalName="linkedin.png" />
+    <None Include="worker\transcribir.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="worker\transcribir.py" />
+  </ItemGroup>
+
+</Project>
