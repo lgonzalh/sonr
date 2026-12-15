@@ -6,9 +6,11 @@ Aplicación portable para Windows x64 que transcribe reuniones localmente y reda
 
 1. Ejecute `aplicacion_exe\sonr.exe`. No requiere instalación ni conexión.
 2. Agregue videos o audios. El perfil único es **Máxima fidelidad (Whisper large-v3-turbo)**.
-3. **Marcas de tiempo** está activado por defecto y decide si `transcripcion.txt` lleva `[HH:MM:SS]`.
+3. **Marcas de tiempo** está desactivado por defecto y decide si TXT y los hitos del DOCX muestran horas.
 4. **Diagrama de proceso** está desactivado por defecto. Actívelo solo cuando la reunión explique un procedimiento.
 5. Al terminar, pulse **Abrir carpeta**. El acceso **ⓘ Acerca de** está en la barra de estado.
+
+La cola pertenece únicamente a la sesión actual: al cerrar Sonr se eliminan los puntos de control temporales y el siguiente inicio muestra la lista vacía. Los entregables terminados permanecen en sus carpetas. CPU y RAM se obtienen del árbol real de procesos; no hay controles manuales de CPU o suspensión.
 
 ## Entregables
 

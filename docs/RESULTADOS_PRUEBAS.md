@@ -4,7 +4,7 @@ Fecha: 15 de diciembre de 2026, America/Bogota.
 
 ## Pruebas automatizadas
 
-- 13 pruebas superadas en la suite normal.
+- 17 pruebas superadas en la suite normal.
 - La regresión real de Dayana ejecutó `llama.cpp` con Qwen2.5-3B-Instruct Q4_K_M sobre los 321 segmentos de la transcripción: generó un resumen sustantivo, hitos respaldados, puntos clave sin duplicados y un proceso con tres áreas, pasos distintos y relaciones entre áreas.
 - Whisper large-v3-turbo reconoció correctamente las tres frases de prueba en español con el runtime local.
 
@@ -18,6 +18,8 @@ La verificación visual confirmó:
 - “Acerca de” completo en una pantalla, sin barras de desplazamiento, sin solapamientos y con iconos sociales visibles.
 - Perfil único Whisper large-v3-turbo.
 - Casillas “Diagrama de proceso” y “Marcas de tiempo”.
+- Marcas de tiempo desactivadas por defecto y ausentes del resumen mientras la casilla esté desactivada.
+- Barra de subtareas en posición uno, animación indeterminada para Qwen, CPU/RAM reales y cola eliminada al reiniciar.
 - Únicamente “Abrir carpeta” en Resultados.
 - El diagrama reutiliza la plantilla SVG de los ejemplos: áreas en columnas, cajas conectadas horizontalmente, zoom, expansión, detalle, PNG e impresión.
 
