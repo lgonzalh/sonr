@@ -151,7 +151,7 @@ public sealed class LlamaLocalAnalyzer : IAnalizadorLocal
         };
         foreach (var arg in new[]
         {
-            "-m", _modelPath, "-t", ProgressCalculator.Threads(Environment.ProcessorCount, options.UsoCpu).ToString(),
+            "-m", _modelPath, "-t", ProgressCalculator.AutomaticThreads(Environment.ProcessorCount).ToString(),
             "-c", "12288", "-n", maxTokens.ToString(), "--temp", "0.1", "--top-p", "0.9",
             "--no-display-prompt", "--no-warmup", "--reasoning-budget", "0", "--single-turn", "--json-schema", jsonSchema, "-p", prompt
         }) start.ArgumentList.Add(arg);

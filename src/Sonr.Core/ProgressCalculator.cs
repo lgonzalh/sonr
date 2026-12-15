@@ -36,6 +36,8 @@ public static class ProgressCalculator
             _ => logicalProcessors / 2
         });
 
+    public static int AutomaticThreads(int logicalProcessors) => Math.Max(1, logicalProcessors / 2);
+
     public static TimeSpan EstimateRemaining(double durationSeconds, double percent, double speed)
     {
         if (durationSeconds <= 0 || percent >= 100) return TimeSpan.Zero;

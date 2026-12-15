@@ -133,7 +133,7 @@ public sealed class LocalWhisperEngine : ITranscriptionEngine
         if (!File.Exists(script)) throw new FileNotFoundException("No se encontró el componente local de transcripción.", script);
         if (model is null) throw new FileNotFoundException("No hay un modelo de voz local en la carpeta modelos. Sonr no descarga modelos.");
 
-        var threads = ProgressCalculator.Threads(Environment.ProcessorCount, options.UsoCpu);
+        var threads = ProgressCalculator.AutomaticThreads(Environment.ProcessorCount);
         var start = new ProcessStartInfo(_tools.Python())
         {
             UseShellExecute = false,

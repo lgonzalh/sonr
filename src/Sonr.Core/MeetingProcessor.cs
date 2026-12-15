@@ -22,6 +22,9 @@ public sealed class MeetingProcessor
         try
         {
             await _store.AppendLogAsync(job.Id, "Proceso iniciado", CancellationToken.None);
+            await _store.AppendLogAsync(job.Id,
+                $"Política automática: {ProgressCalculator.AutomaticThreads(Environment.ProcessorCount)} hilos de inferencia; suspensión bloqueada solo durante el trabajo activo.",
+                CancellationToken.None);
             var media = await _media.ProbeAsync(job.SourcePath, token);
             if (!media.HasAudio) throw new InvalidDataException("El archivo no contiene audio.");
             job.DurationSeconds = media.DurationSeconds;

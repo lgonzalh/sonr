@@ -17,6 +17,13 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void Inference_threads_are_selected_automatically()
+    {
+        Assert.Equal(6, ProgressCalculator.AutomaticThreads(12));
+        Assert.Equal(1, ProgressCalculator.AutomaticThreads(1));
+    }
+
+    [Fact]
     public void Txt_contains_only_transcription_and_respects_timestamp_checkbox()
     {
         var transcript = SampleTranscript();
@@ -120,6 +127,7 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
+        Assert.EndsWith("Build Beta", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
         Assert.Contains("Whisper large-v3-turbo", info.TechStack);
@@ -152,6 +160,8 @@ public sealed class CoreTests
                 Assert.DoesNotContain("Revisar con el video…", buttons);
                 Assert.DoesNotContain("Marcar aprobado…", buttons);
                 Assert.Contains("Abrir carpeta", buttons);
+                Assert.DoesNotContain("Uso de CPU", Descendants(form).OfType<Label>().Select(l => l.Text));
+                Assert.DoesNotContain("Evitar que Windows se suspenda mientras procesa", Descendants(form).OfType<CheckBox>().Select(c => c.Text));
                 foreach (var name in new[] { "_stageBar", "_globalBar" })
                 {
                     var bar = GetField(form, name)!;

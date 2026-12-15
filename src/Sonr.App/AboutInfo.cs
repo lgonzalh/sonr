@@ -21,7 +21,7 @@ public sealed record AboutInfo(
         var version = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 1, 0);
         return new(
             "Acerca de Sonr",
-            $"v{version.Major}.{version.Minor}.{Math.Max(0, version.Build)} · Build alfa",
+            $"v{version.Major}.{version.Minor}.{Math.Max(0, version.Build)} · Build {BuildInfo.GreekName}",
             "Luis Gonzalez",
             "Soy Luis Gonzalez, AI Engineer especializado en diseñar herramientas que combinan inteligencia humana e inteligencia artificial para ampliar las capacidades de los equipos.",
             "Sonr convierte reuniones grabadas en conocimiento trazable. El procesamiento es local: el audio y sus resultados permanecen en el equipo, y cada paso conserva el intervalo que permite comprobarlo.",

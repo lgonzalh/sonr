@@ -18,8 +18,8 @@ public sealed class MainForm : Form
     private ListView _videoList = null!;
     private Button _add = null!, _remove = null!, _clear = null!, _start = null!, _pause = null!, _cancel = null!;
     private Button _openFolder = null!;
-    private ComboBox _profile = null!, _language = null!, _cpu = null!;
-    private CheckBox _diagram = null!, _timestamps = null!, _sleep = null!;
+    private ComboBox _profile = null!, _language = null!;
+    private CheckBox _diagram = null!, _timestamps = null!;
     private TextBox _output = null!;
     private Label _queueSummary = null!, _activeTask = null!, _times = null!, _resultStatus = null!, _stagePath = null!, _stagePercent = null!, _globalCaption = null!, _globalPercent = null!;
     private ToolStripStatusLabel _event = null!, _messageStatus = null!, _engineStatus = null!, _aboutStatus = null!, _ramStatus = null!, _cpuStatus = null!;
@@ -139,20 +139,15 @@ public sealed class MainForm : Form
         var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoScroll = true };
         _profile = Combo(["Máxima fidelidad (Whisper large-v3-turbo)"], 285);
         _language = Combo(["Español", "Detección automática"], 155);
-        _cpu = Combo(["Suave", "Normal", "Máximo"], 100);
-        _cpu.SelectedIndex = 1;
         _output = new TextBox { Width = 280, Text = _paths.DefaultOutputDirectory };
         var browse = Button("Examinar…", (_, _) => ChooseOutput());
         _diagram = new CheckBox { Text = "Diagrama de proceso", AutoSize = true, Checked = false, Margin = new Padding(8, 6, 4, 0) };
         _timestamps = new CheckBox { Text = "Marcas de tiempo", AutoSize = true, Checked = true, Margin = new Padding(12, 6, 4, 0) };
-        _sleep = new CheckBox { Text = "Evitar que Windows se suspenda mientras procesa", AutoSize = true, Checked = true, Margin = new Padding(12, 6, 4, 0) };
         flow.Controls.Add(Field("Perfil", _profile));
         flow.Controls.Add(Field("Idioma", _language));
-        flow.Controls.Add(Field("Uso de CPU", _cpu));
         flow.Controls.Add(Field("Carpeta de salida", _output, browse));
         flow.Controls.Add(_diagram);
         flow.Controls.Add(_timestamps);
-        flow.Controls.Add(_sleep);
         box.Controls.Add(flow);
         return box;
     }
@@ -422,10 +417,10 @@ public sealed class MainForm : Form
             {
                 Perfil = (string)_profile.SelectedItem!,
                 Idioma = _language.SelectedIndex == 0 ? "es" : "auto",
-                UsoCpu = (string)_cpu.SelectedItem!,
+                UsoCpu = "Automático",
                 MarcasTiempo = _timestamps.Checked,
                 GenerarDiagrama = _diagram.Checked,
-                EvitarSuspension = _sleep.Checked
+                EvitarSuspension = true
             };
             job.OutputDirectory = null;
             job.ProgressPercent = 0;
@@ -549,7 +544,6 @@ public sealed class MainForm : Form
 
     private void BlockSleep()
     {
-        if (!_sleep.Checked) return;
         SetThreadExecutionState(ExecutionState.Continuous | ExecutionState.SystemRequired);
         _sleepBlocked = true;
     }
