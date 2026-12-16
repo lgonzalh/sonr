@@ -6,6 +6,7 @@ namespace Sonr.App;
 
 public sealed class MainForm : Form
 {
+    internal const int BtnH = 28;
     private readonly AppPaths _paths = new();
     private readonly JobStore _store;
     private readonly FfmpegExtractor _extractor;
