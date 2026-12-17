@@ -36,12 +36,32 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public async Task GenerateTxtAsync_creates_independent_txt_respecting_timestamps()
+    {
+        using var temp = new TempDirectory();
+        var job = NewJob(temp);
+        job.Options = job.Options with { MarcasTiempo = true };
+        var path = await MeetingOutputs.GenerateTxtAsync(job, SampleTranscript(), temp.Path, default);
+        Assert.True(File.Exists(path));
+        var content = await File.ReadAllTextAsync(path);
+        Assert.Contains("[00:00:05] Primero abrimos el libro.", content);
+        Assert.DoesNotContain("AVISO", content);
+
+        job.Options = job.Options with { MarcasTiempo = false };
+        job.Id = Guid.NewGuid();
+        var path2 = await MeetingOutputs.GenerateTxtAsync(job, SampleTranscript(), temp.Path, default);
+        var content2 = await File.ReadAllTextAsync(path2);
+        Assert.DoesNotContain("[", content2);
+        Assert.StartsWith("Primero abrimos", content2);
+    }
+
+    [Fact]
     public async Task Without_diagram_the_folder_has_exactly_txt_and_docx()
     {
         using var temp = new TempDirectory();
         var job = NewJob(temp);
         var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), null, temp.Path, "data:image/png;base64,AAAA", default);
-        Assert.Equal(["resumen_transcripcion.docx", "transcripcion.txt"], Directory.GetFiles(result.Directory).Select(Path.GetFileName).Order().ToArray());
+        Assert.Equal(["resumen_transcripcion.docx", "transcripcion.txt"], Directory.GetFiles(result.Directory).Select(f => Path.GetFileName(f)!).Order().ToArray());
         Assert.Null(result.Html);
         using var archive = ZipFile.OpenRead(result.Docx);
         using var xml = archive.GetEntry("word/document.xml")!.Open();
@@ -65,7 +85,7 @@ public sealed class CoreTests
         var job = NewJob(temp);
         job.Options = job.Options with { GenerarDiagrama = true };
         var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), SampleProcess(), temp.Path, "data:image/png;base64,AAAA", default);
-        Assert.Equal(["diagrama_proceso.html", "resumen_transcripcion.docx", "transcripcion.txt"], Directory.GetFiles(result.Directory).Select(Path.GetFileName).Order().ToArray());
+        Assert.Equal(["diagrama_proceso.html", "resumen_transcripcion.docx", "transcripcion.txt"], Directory.GetFiles(result.Directory).Select(f => Path.GetFileName(f)!).Order().ToArray());
         var html = await File.ReadAllTextAsync(result.Html!);
         Assert.Contains("createElementNS", html);
         Assert.Contains("Expandir carriles", html);
@@ -156,14 +176,12 @@ public sealed class CoreTests
     {
         var info = AboutInfo.Create();
         Assert.Equal("Acerca de Sonr", info.Title);
-        Assert.EndsWith("Build Pi", info.Version);
+        Assert.EndsWith($"Build {BuildInfo.GreekName}", info.Version);
         Assert.DoesNotContain("Parakeet", info.TechStack);
         Assert.DoesNotContain("Sherpa", info.TechStack);
-        Assert.Contains("Whisper large-v3-turbo", info.TechStack);
-        Assert.Contains("llama.cpp", info.TechStack);
-        Assert.DoesNotContain("inteligencia artificial", info.Description, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("modelos", info.TechStack, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain(" IA ", info.TechStack);
+        Assert.Contains("AI Engineer", info.Description);
+        Assert.Contains("TXT, DOCX e HTML interactivo", info.WhatIDo);
+        Assert.Contains("Inferencia IA local", info.TechStack);
     }
 
     [Fact]
@@ -190,7 +208,9 @@ public sealed class CoreTests
     public void Model_validation_weights_are_milestones_that_sum_one_hundred()
     {
         Assert.Equal(100, ModelValidationProgress.TotalWeight);
-        Assert.Equal("summary-v4+process-v5+outputs-v2", ModelCompatibilityValidator.SchemaVersion);
+        Assert.Equal("summary-v5+process-v6+outputs-v3", ModelCompatibilityValidator.SchemaVersion);
+        Assert.Equal("sonr-model-validation-1", ModelCompatibilityValidator.ValidatorVersion);
+        Assert.Contains("excede 30 s", ModelCompatibilityValidator.TimeoutMessage);
         var previous = 0d;
         foreach (var check in Enum.GetValues<ValidationCheck>())
         {
@@ -221,6 +241,40 @@ public sealed class CoreTests
         File.AppendAllText(model, "x");
         Assert.False(certificate.IsValidFor(model, "tool", "v1", "s1"));
         Assert.False(certificate.IsValidFor(model, "tool", "v2", "s1"));
+    }
+
+    [Fact]
+    public void Quick_model_cache_id_reuses_header_hash_and_invalidates_when_file_changes()
+    {
+        using var temp = new TempDirectory();
+        var app = Path.Combine(temp.Path, "aplicacion_exe");
+        Directory.CreateDirectory(app);
+        var paths = new AppPaths(app);
+        paths.EnsureCreated();
+        var model = Path.Combine(temp.Path, "modelo.gguf");
+        File.WriteAllBytes(model, "GGUF-DATOS"u8.ToArray());
+        var file = new FileInfo(model);
+        var quickId = ModelCompatibilityValidator.ComputeModelCacheId(model);
+        Assert.Contains(file.Length.ToString(), quickId);
+        var certificate = new ModelValidationCertificate
+        {
+            ModelSha256 = quickId, ModelPath = file.FullName, SizeBytes = file.Length,
+            LastWriteUtcTicks = file.LastWriteTimeUtc.Ticks, ToolFingerprint = "missing",
+            ValidatorVersion = ModelCompatibilityValidator.ValidatorVersion,
+            SchemaVersion = ModelCompatibilityValidator.SchemaVersion,
+            SummaryPassed = true, DiagramPassed = true, DeliverablesPassed = true
+        };
+        Assert.True(certificate.IsValidFor(model, "missing", ModelCompatibilityValidator.ValidatorVersion,
+            ModelCompatibilityValidator.SchemaVersion, quickId));
+        new CertificateStore(paths).Save(certificate);
+        using var validator = new ModelCompatibilityValidator(paths);
+        Assert.NotNull(validator.FindValidCached(model));
+        Assert.True(validator.IsCertificateValid(model, certificate));
+        Assert.Equal(quickId, ModelCompatibilityValidator.ComputeQuickModelId(model));
+        File.AppendAllText(model, "x");
+        Assert.NotEqual(quickId, ModelCompatibilityValidator.ComputeQuickModelId(model));
+        Assert.Null(validator.FindValidCached(model));
+        Assert.False(validator.IsCertificateValid(model, certificate));
     }
 
     [Fact]
@@ -265,6 +319,8 @@ public sealed class CoreTests
                 Assert.DoesNotContain("Uso de CPU", Descendants(form).OfType<Label>().Select(l => l.Text));
                 Assert.DoesNotContain("Perfil", Descendants(form).OfType<Label>().Select(l => l.Text));
                 Assert.DoesNotContain("Evitar que Windows se suspenda mientras procesa", Descendants(form).OfType<CheckBox>().Select(c => c.Text));
+                Assert.DoesNotContain("Actualizar", buttons);
+                Assert.Equal("Detección automática", ((ComboBox)GetField(form, "_language")!).Text);
                 Assert.DoesNotContain(Descendants(form).OfType<Label>(), l => l.Text.StartsWith("Etapas:"));
                 Assert.False(((CheckBox)GetField(form, "_timestamps")!).Checked);
                 var optionsBox = Descendants(form).OfType<GroupBox>().Single(g => g.Text == "2. Opciones");
@@ -302,8 +358,23 @@ public sealed class CoreTests
                 typeof(MainForm).GetMethod("ShowAbout", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, [true]);
                 var about = (Panel)GetField(form, "_about")!;
                 Assert.False(about.AutoScroll);
-                Assert.Single(Descendants(about).Where(c => c.GetType().Name == "CircularPortrait"));
+                Assert.Single(Descendants(about), c => c.GetType().Name == "CircularPortrait");
                 Assert.All(Descendants(about).OfType<ScrollableControl>(), c => Assert.False(c.AutoScroll));
+                var aboutButtons = Descendants(about).OfType<Button>().ToList();
+                Assert.Equal(["WhatsApp", "Correo", "GitHub", "LinkedIn", "Volver"], aboutButtons.Select(b => b.Text).ToArray());
+                Assert.All(aboutButtons.Take(4), b => Assert.False(b.AutoSize));
+                var footer = (TableLayoutPanel)about.Controls[0];
+                Assert.Equal(2, footer.ColumnCount);
+                Assert.Equal(SizeType.Percent, footer.ColumnStyles[0].SizeType);
+                Assert.Equal(SizeType.Absolute, footer.ColumnStyles[1].SizeType);
+                var footerScale = about.DeviceDpi / 96f;
+                Assert.Equal((int)Math.Round(230 * footerScale), footer.ColumnStyles[1].Width);
+                Assert.Equal((int)Math.Round(24 * footerScale), footer.Padding.Left);
+                Assert.Equal(footer.Padding.Left, footer.Padding.Right);
+                Assert.Equal(footer.Padding.Top, footer.Padding.Bottom);
+                var paragraphLabels = Descendants(about).OfType<Label>().Where(l => l.Dock == DockStyle.Top && l.MaximumSize.Width > 0).ToList();
+                Assert.NotEmpty(paragraphLabels);
+                Assert.Single(paragraphLabels.Select(l => l.Font.SizeInPoints).Distinct());
                 var active = new JobRecord { SourcePath = "en-proceso.mp4", DisplayName = "en-proceso.mp4", DurationSeconds = 10, Status = JobStatus.Procesando, Stage = ProcessingStage.Diagrama };
                 var label = typeof(MainForm).GetMethod("ResultLabel", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [active]);
                 Assert.Equal("", label);
@@ -312,10 +383,134 @@ public sealed class CoreTests
                 Assert.Equal(DockStyle.Fill, videoList.Dock);
                 Assert.False(videoList.Scrollable);
                 Assert.Equal(ColumnHeaderStyle.Nonclickable, videoList.HeaderStyle);
-                var validationGrid = (TableLayoutPanel)((Control)GetField(form, "_validationCurrent")!).Parent;
-                Assert.Equal(4, validationGrid.ColumnCount);
+                var validationGrid = Assert.IsType<TableLayoutPanel>(((Control)GetField(form, "_validationCurrent")!).Parent);
+                Assert.Equal(3, validationGrid.ColumnCount);
                 Assert.Equal(0, validationGrid.GetRow((Control)GetField(form, "_validationCurrent")!));
                 Assert.Equal(1, validationGrid.GetColumn((Control)GetField(form, "_validationCurrent")!));
+                Assert.Equal(AutoScaleMode.Dpi, form.AutoScaleMode);
+                var processBox = Descendants(form).OfType<GroupBox>().Single(g => g.Text == "3. Proceso");
+                Assert.Contains(Descendants(processBox).OfType<CheckBox>(), c => c.Text == "Diagrama de proceso");
+                Assert.Contains(Descendants(processBox).OfType<CheckBox>(), c => c.Text == "Marcas de tiempo");
+                Assert.Contains(Descendants(form).OfType<Label>(), l => l.Text == "LLM Local");
+                var controlsToBlock = new[] { "_llmModels", "_chooseLlmFolder", "_language", "_output", "_browseOutput", "_diagram", "_timestamps", "_add", "_remove", "_clear", "_videoList" };
+                typeof(MainForm).GetField("_runTask", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(form, Task.CompletedTask);
+                typeof(MainForm).GetMethod("UpdateControls", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, null);
+                foreach (var name in controlsToBlock)
+                    Assert.False(((Control)GetField(form, name)!).Enabled, name + " debe bloquearse durante el proceso");
+                Assert.Equal(SystemColors.GrayText, ((ListView)GetField(form, "_videoList")!).ForeColor);
+                typeof(MainForm).GetField("_runTask", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(form, null);
+                typeof(MainForm).GetMethod("UpdateControls", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, null);
+                foreach (var name in controlsToBlock.Where(n => n is not "_clear" and not "_remove"))
+                    Assert.True(((Control)GetField(form, name)!).Enabled, name + " debe rehabilitarse");
+                Assert.True(((ComboBox)GetField(form, "_llmModels")!).Enabled);
+            }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start(); thread.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
+    public void Window_uses_uniform_bars_buttons_and_only_three_video_rows()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var form = new MainForm();
+                var scale = form.DeviceDpi / 96f;
+                int S(int logical) => (int)Math.Round(logical * scale, MidpointRounding.AwayFromZero);
+                var barNames = new[] { "_validationBar", "_microBar", "_stageBar", "_globalBar" };
+                var bars = barNames.Select(n => (Control)GetField(form, n)!).ToArray();
+                var percentNames = new[] { "_validationPercent", "_microPercent", "_stagePercent", "_globalPercent" };
+                var percents = percentNames.Select(n => (Label)GetField(form, n)!).ToArray();
+                Assert.All(bars, bar => Assert.Equal(S(14), bar.Height));
+                Assert.All(bars, bar => Assert.Equal(bars[0].Width, bar.Width));
+                Assert.All(bars, bar => Assert.Equal(DockStyle.None, bar.Dock));
+                foreach (var bar in bars)
+                {
+                    var line = Assert.IsType<TableLayoutPanel>(bar.Parent);
+                    Assert.Equal(2, line.ColumnCount);
+                    Assert.Equal(SizeType.Percent, line.ColumnStyles[0].SizeType);
+                    Assert.Equal(100F, line.ColumnStyles[0].Width);
+                    Assert.Equal(SizeType.Absolute, line.ColumnStyles[1].SizeType);
+                    Assert.Equal(S(56), line.ColumnStyles[1].Width);
+                }
+                Assert.All(percents, label =>
+                {
+                    Assert.Equal(form.Font, label.Font);
+                    Assert.Equal(ContentAlignment.MiddleRight, label.TextAlign);
+                    Assert.True(label.AutoSize);
+                });
+                var leftTitles = new[] { "_microLabel", "_activeTask", "_globalCaption", "_times", "_validationName" }
+                    .Select(n => (Label)GetField(form, n)!).ToArray();
+                Assert.All(leftTitles, label => Assert.Equal(Padding.Empty, label.Margin));
+                var buttonNames = new[] { "_add", "_remove", "_clear", "_openFolder", "_browseOutput", "_chooseLlmFolder", "_start", "_pause", "_cancel" };
+                var buttons = buttonNames.Select(n => (Button)GetField(form, n)!).ToArray();
+                var btnH = (int)typeof(MainForm).GetField("BtnH", BindingFlags.Static | BindingFlags.NonPublic)!.GetRawConstantValue()!;
+                Assert.Equal(28, btnH);
+                Assert.All(buttons, button =>
+                {
+                    Assert.False(button.AutoSize);
+                    Assert.Equal(S(btnH), button.Height);
+                });
+                Assert.Equal("Examinar…", ((Button)GetField(form, "_browseOutput")!).Text);
+                var list = (ListView)GetField(form, "_videoList")!;
+                var rowHeight = list.Font.Height + 6;
+                var headerHeight = (int)GetField(form, "_videoHeaderHeight")!;
+                Assert.Equal(rowHeight, (int)GetField(form, "_videoRowHeight")!);
+                Assert.Equal(headerHeight + 3 * rowHeight, list.ClientSize.Height);
+                var jobs = (List<JobRecord>)GetField(form, "_jobs")!;
+                for (var i = 0; i < 8; i++)
+                    jobs.Add(new JobRecord { SourcePath = $"v{i}.mp4", DisplayName = $"v{i}.mp4", DurationSeconds = 60, Status = JobStatus.EnCola });
+                typeof(MainForm).GetMethod("RefreshJobs", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, [null]);
+                Assert.Equal(8, list.Items.Count);
+                Assert.False(list.Scrollable);
+                Assert.Equal(headerHeight + 3 * rowHeight, list.ClientSize.Height);
+                Assert.Contains("mostrando 3 de 8", ((Label)GetField(form, "_queueSummary")!).Text);
+                Assert.Equal(list.Columns.Cast<ColumnHeader>().Sum(c => c.Width), list.ClientSize.Width - 1);
+            }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start(); thread.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
+    public void Window_layout_scales_bars_and_buttons_for_supported_dpi_values()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var ctor = typeof(MainForm).GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, null, [typeof(float?)], null)!;
+                foreach (var scale in new[] { 1f, 1.25f, 1.5f })
+                {
+                    using var form = (MainForm)ctor.Invoke([(float?)scale]);
+                    int S(int logical) => (int)Math.Round(logical * scale, MidpointRounding.AwayFromZero);
+                    var bars = new[] { "_validationBar", "_microBar", "_stageBar", "_globalBar" }
+                        .Select(n => (Control)GetField(form, n)!).ToArray();
+                    Assert.All(bars, bar => Assert.Equal(S(14), bar.Height));
+                    Assert.All(bars, bar => Assert.Equal(bars[0].Width, bar.Width));
+                    var buttons = new[] { "_add", "_remove", "_clear", "_openFolder", "_browseOutput", "_chooseLlmFolder", "_start", "_pause", "_cancel" }
+                        .Select(n => (Button)GetField(form, n)!).ToArray();
+                    var btnH = (int)typeof(MainForm).GetField("BtnH", BindingFlags.Static | BindingFlags.NonPublic)!.GetRawConstantValue()!;
+                    Assert.All(buttons, button => Assert.Equal(S(btnH), button.Height));
+                    var list = (ListView)GetField(form, "_videoList")!;
+                    var rowHeight = list.Font.Height + 6;
+                    Assert.Equal((int)GetField(form, "_videoHeaderHeight")! + 3 * rowHeight, list.ClientSize.Height);
+                    Assert.Equal(S(1084), form.ClientSize.Width);
+                    Assert.True(form.MinimumSize.Width > 0 && form.MinimumSize.Height > 0);
+                    Assert.True(form.MaximumSize.Width >= form.Size.Width && form.MaximumSize.Height >= form.Size.Height);
+                    var about = (Panel)GetField(form, "_about")!;
+                    typeof(MainForm).GetMethod("ShowAbout", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, [true]);
+                    Assert.Equal(DockStyle.Fill, about.Dock);
+                    Assert.False(about.AutoScroll);
+                }
             }
             catch (Exception ex) { failure = ex; }
         });
