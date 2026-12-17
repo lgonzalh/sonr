@@ -7,6 +7,12 @@ namespace Sonr.App;
 public sealed class MainForm : Form
 {
     internal const int BtnH = 28;
+    private const int BarH = 14;
+    private const int BarValueColumnWidth = 56;
+    private const int VisibleVideoRows = 3;
+    private const int WindowLogicalWidth = 1084;
+    private const int GroupPadXLogical = 10;
+    private const int GroupPadYLogical = 4;
     private readonly AppPaths _paths = new();
     private readonly JobStore _store;
     private readonly FfmpegExtractor _extractor;
@@ -20,13 +26,16 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _microTimer = new() { Interval = 100 };
     private readonly List<JobRecord> _jobs = [];
     private readonly Dictionary<Guid, DateTimeOffset> _started = [];
+    private readonly ImageList _videoRowImages = new() { ColorDepth = ColorDepth.Depth32Bit };
+    private Bitmap? _videoRowSpacer;
 
     private Panel _mainView = null!, _about = null!;
     private ListView _videoList = null!;
     private Button _add = null!, _remove = null!, _clear = null!, _start = null!, _pause = null!, _cancel = null!;
     private Button _openFolder = null!;
+    private Button _generateTxt = null!;
     private ComboBox _language = null!, _llmModels = null!;
-    private Button _chooseLlmFolder = null!, _refreshLlm = null!;
+    private Button _chooseLlmFolder = null!, _browseOutput = null!;
     private CheckBox _diagram = null!, _timestamps = null!;
     private TextBox _output = null!;
     private Label _queueSummary = null!, _activeTask = null!, _times = null!, _resultStatus = null!, _stagePercent = null!, _globalCaption = null!, _globalPercent = null!, _microLabel = null!, _microPercent = null!;
@@ -48,16 +57,51 @@ public sealed class MainForm : Form
     private bool _pauseRequested;
     private bool _allowClose;
     private bool _sleepBlocked;
+    private float _dpiScale = 1f;
+    private float _fontScale = 1f;
+    private int _statusHeight;
+    private int _barValueWidth;
+    private int _barHeight;
+    private int _barRowHeight;
+    private int _titleRowHeight;
+    private int _barGap;
+    private int _boxGap;
+    private int _groupPadX;
+    private int _groupPadY;
+    private int _buttonHeight;
+    private int _videoRowHeight;
+    private int _videoHeaderHeight;
+    private int _videoListHeight;
+    private int _videoFixedColumns;
+    private int _processLeftWidth;
+    private int _videosBoxHeight, _optionsBoxHeight, _processBoxHeight, _resultsBoxHeight;
+    private TableLayoutPanel _mainLayout = null!, _rootLayout = null!;
 
-    public MainForm()
+    public MainForm() : this(null) { }
+
+    internal MainForm(float? dpiScaleOverride)
     {
+        AutoScaleMode = AutoScaleMode.Dpi;
+        var systemScale = DeviceDpi > 0 ? DeviceDpi / 96f : 1f;
+        _dpiScale = dpiScaleOverride is > 0 ? dpiScaleOverride.Value : systemScale;
+        _fontScale = _dpiScale / systemScale;
         Text = "Sonr";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(1040, 740);
-        Size = new Size(1100, 790);
-        Font = new Font("Segoe UI", 9F);
+        FormBorderStyle = FormBorderStyle.FixedSingle;
+        MaximizeBox = false;
+        Font = new Font("Segoe UI", 9F * _fontScale);
         BackColor = SystemColors.Control;
         AllowDrop = true;
+        _statusHeight = S(26);
+        _buttonHeight = S(BtnH);
+        _barValueWidth = S(BarValueColumnWidth);
+        _barHeight = S(BarH);
+        _titleRowHeight = Font.Height;
+        _barRowHeight = Math.Max(_barHeight, Font.Height);
+        _barGap = S(4);
+        _boxGap = S(4);
+        _groupPadX = S(GroupPadXLogical);
+        _groupPadY = S(GroupPadYLogical);
         try { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!); } catch { }
 
         _paths.EnsureCreated();
@@ -66,7 +110,7 @@ public sealed class MainForm : Form
         _extractor = new FfmpegExtractor(_tools);
         _llmAnalyzer = new LlamaLocalAnalyzer(_paths);
         _processor = new MeetingProcessor(_paths, _store, _extractor, new LocalWhisperEngine(_tools), _llmAnalyzer);
-        _modelValidator = new ModelCompatibilityValidator(_paths);
+        _modelValidator = new ModelCompatibilityValidator(_paths, _llmAnalyzer);
         _certificateStore = new CertificateStore(_paths);
         _processor.ProgressChanged += (_, snapshot) => UpdateProgress(snapshot);
 
@@ -77,36 +121,55 @@ public sealed class MainForm : Form
         _microTimer.Start();
         UpdateMetrics();
         RestoreModelSettings();
+        RefreshJobs();
         FormClosing += MainForm_FormClosing;
-        FormClosed += (_, _) => { _validationCts?.Cancel(); _validationCts?.Dispose(); _validationTooltip.Dispose(); _llmAnalyzer.Dispose(); _metricsTimer.Stop(); _metricsTimer.Dispose(); _microTimer.Stop(); _microTimer.Dispose(); _metrics.Dispose(); _paths.CleanupSession(); };
+        FormClosed += (_, _) => { CancelValidation(); _validationTooltip.Dispose(); _modelValidator.Dispose(); _llmAnalyzer.Dispose(); _metricsTimer.Stop(); _metricsTimer.Dispose(); _microTimer.Stop(); _microTimer.Dispose(); _metrics.Dispose(); _videoRowImages.Dispose(); _videoRowSpacer?.Dispose(); _paths.CleanupSession(); };
         DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         DragDrop += async (_, e) => await AddFilesAsync((string[])e.Data!.GetData(DataFormats.FileDrop)!);
         UpdateControls();
     }
 
+    private int S(int logical) => (int)Math.Round(logical * _dpiScale, MidpointRounding.AwayFromZero);
+    private int ButtonHeight => _buttonHeight;
+    private int GroupOverhead(GroupBox box) => box.Padding.Top + box.Font.Height + box.Padding.Bottom;
+    private int ButtonWidth(string text) => Math.Max(S(72), TextRenderer.MeasureText(text, Font).Width + S(24));
+    private Button Button(string text, EventHandler click) => MakeButton(text, ButtonWidth(text), click);
+    private Button ProcessButton(string text, int width, EventHandler click) => MakeButton(text, width, click);
+    private Button MakeButton(string text, int width, EventHandler click)
+    {
+        var button = new Button
+        {
+            Text = text, AutoSize = false, Size = new Size(width, _buttonHeight), Font = Font,
+            UseVisualStyleBackColor = true, Margin = Padding.Empty, Padding = Padding.Empty
+        };
+        button.Click += click;
+        return button;
+    }
+
     private void BuildWindow()
     {
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1, Margin = Padding.Empty, Padding = Padding.Empty };
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+        _rootLayout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1, Margin = Padding.Empty, Padding = Padding.Empty, AutoScroll = false };
+        _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 100));
+        _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, _statusHeight));
 
-        var content = new Panel { Dock = DockStyle.Fill };
-        _mainView = new Panel { Dock = DockStyle.Fill, Padding = new Padding(7, 6, 7, 5) };
-        _about = new AboutPanel(OpenExternal) { Dock = DockStyle.Fill, Visible = false };
+        var content = new Panel { Dock = DockStyle.Fill, AutoScroll = false, Margin = Padding.Empty, Padding = Padding.Empty };
+        _mainView = new Panel { Dock = DockStyle.Fill, Padding = new Padding(S(7), S(6), S(7), S(5)), AutoScroll = false, Margin = Padding.Empty };
+        _about = new AboutPanel(OpenExternal, _dpiScale) { Dock = DockStyle.Fill, Visible = false };
         ((AboutPanel)_about).BackRequested += (_, _) => ShowAbout(false);
         content.Controls.Add(_mainView);
         content.Controls.Add(_about);
-        root.Controls.Add(content, 0, 0);
-        root.Controls.Add(BuildStatusBar(), 0, 1);
-        Controls.Add(root);
+        _rootLayout.Controls.Add(content, 0, 0);
+        _rootLayout.Controls.Add(BuildStatusBar(), 0, 1);
+        Controls.Add(_rootLayout);
         BuildMainView();
     }
 
     private Control BuildStatusBar()
     {
-        var status = new StatusStrip { Dock = DockStyle.Fill, SizingGrip = false, BackColor = SystemColors.Control };
-        _ramStatus = new ToolStripStatusLabel("RAM: calculando") { AutoSize = false, Width = 175 };
-        _cpuStatus = new ToolStripStatusLabel("CPU: calculando") { AutoSize = false, Width = 125 };
+        var status = new StatusStrip { Dock = DockStyle.Fill, AutoSize = false, Height = _statusHeight, SizingGrip = false, BackColor = SystemColors.Control, Font = Font, Margin = Padding.Empty };
+        _ramStatus = new ToolStripStatusLabel("RAM: calculando") { AutoSize = false, Width = TextRenderer.MeasureText("RAM: 88.8 GB · hijos 88.8 GB", Font).Width + S(16) };
+        _cpuStatus = new ToolStripStatusLabel("CPU: calculando") { AutoSize = false, Width = TextRenderer.MeasureText("CPU: 100 %", Font).Width + S(16) };
         _messageStatus = new ToolStripStatusLabel("") { Spring = true, TextAlign = ContentAlignment.MiddleRight };
         _aboutStatus = new ToolStripStatusLabel("ⓘ Acerca de") { IsLink = true, LinkBehavior = LinkBehavior.HoverUnderline, ToolTipText = "Acerca de Sonr", Alignment = ToolStripItemAlignment.Right };
         _aboutStatus.Click += (_, _) => ShowAbout(!_about.Visible);
@@ -121,200 +184,421 @@ public sealed class MainForm : Form
 
     private void BuildMainView()
     {
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1, Padding = Padding.Empty };
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 205));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 198));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 66));
-        layout.Controls.Add(BuildVideos(), 0, 0);
-        layout.Controls.Add(BuildOptions(), 0, 1);
-        layout.Controls.Add(BuildProcess(), 0, 2);
-        layout.Controls.Add(BuildResults(), 0, 3);
-        _mainView.Controls.Add(layout);
+        _mainLayout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
+        _mainLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var videos = BuildVideos();
+        var process = BuildProcess();
+        var options = BuildOptions();
+        var results = BuildResults();
+        videos.Margin = new Padding(0, 0, 0, _boxGap);
+        options.Margin = new Padding(0, 0, 0, _boxGap);
+        process.Margin = new Padding(0, 0, 0, _boxGap);
+        results.Margin = Padding.Empty;
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, _videosBoxHeight + _boxGap));
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, _optionsBoxHeight + _boxGap));
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, _processBoxHeight + _boxGap));
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, _resultsBoxHeight));
+        _mainLayout.Controls.Add(videos, 0, 0);
+        _mainLayout.Controls.Add(options, 0, 1);
+        _mainLayout.Controls.Add(process, 0, 2);
+        _mainLayout.Controls.Add(results, 0, 3);
+        _mainView.Controls.Add(_mainLayout);
+        var rowsHeight = _videosBoxHeight + _optionsBoxHeight + _processBoxHeight + _resultsBoxHeight + _boxGap * 3;
+        var clientHeight = _statusHeight + _mainView.Padding.Vertical + rowsHeight;
+        ClientSize = new Size(S(WindowLogicalWidth), clientHeight);
+        MinimumSize = Size;
+        MaximumSize = Size;
+        _rootLayout.RowStyles[0].Height = Math.Max(0, ClientSize.Height - _statusHeight);
+        _rootLayout.PerformLayout();
+        _mainLayout.PerformLayout();
     }
 
     private Control BuildVideos()
     {
-        var box = new GroupBox { Text = "1. Videos", Dock = DockStyle.Fill, Padding = new Padding(8) };
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 36, WrapContents = false };
+        _videoList = new ListView
+        {
+            Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false,
+            AllowDrop = true, Font = new Font("Segoe UI", 8.25F * _fontScale), Scrollable = false,
+            HeaderStyle = ColumnHeaderStyle.Nonclickable, Margin = Padding.Empty
+        };
+        _videoRowHeight = _videoList.Font.Height + 6;
+        var imageHeight = Math.Max(1, _videoRowHeight - 1);
+        _videoRowImages.ImageSize = new Size(1, imageHeight);
+        _videoRowSpacer = new Bitmap(1, imageHeight);
+        _videoRowImages.Images.Add(_videoRowSpacer);
+        _videoList.SmallImageList = _videoRowImages;
+        var metrics = MeasureListView(_videoList.Font, _videoRowImages.ImageSize);
+        _videoHeaderHeight = metrics.HeaderHeight;
+        _videoListHeight = metrics.ChromeHeight + _videoHeaderHeight + VisibleVideoRows * _videoRowHeight;
+        int colNum = S(36), colDuration = S(85), colStatus = S(150), colProgress = S(80), colRemaining = S(105);
+        _videoFixedColumns = colNum + colDuration + colStatus + colProgress + colRemaining;
+        _videoList.Columns.Add("#", colNum);
+        _videoList.Columns.Add("Archivo", S(300));
+        _videoList.Columns.Add("Duración", colDuration);
+        _videoList.Columns.Add("Estado", colStatus);
+        _videoList.Columns.Add("Avance", colProgress);
+        _videoList.Columns.Add("Restante", colRemaining);
+        _videoList.Resize += (_, _) => AdjustVideoColumns();
+        _videoList.SelectedIndexChanged += (_, _) => UpdateControls();
+
         _add = Button("Agregar videos…", (_, _) => ChooseVideos());
         _remove = Button("Quitar", async (_, _) => await RemoveSelectedAsync());
         _clear = Button("Limpiar lista", (_, _) => ClearList());
-        _queueSummary = new Label { AutoSize = true, Margin = new Padding(20, 8, 0, 0), ForeColor = SystemColors.GrayText };
+        _add.Margin = new Padding(0, 0, S(6), 0);
+        _remove.Margin = new Padding(0, 0, S(6), 0);
+        _clear.Margin = new Padding(0, 0, S(6), 0);
+        _queueSummary = new Label
+        {
+            AutoSize = true, Font = Font, ForeColor = SystemColors.GrayText, Text = "0 videos · 00:00:00 de audio en total",
+            Margin = new Padding(S(16), Math.Max(0, (_buttonHeight - Font.Height) / 2), 0, 0)
+        };
+        var top = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
+            AutoScroll = false, Margin = Padding.Empty, Padding = Padding.Empty
+        };
         top.Controls.AddRange([_add, _remove, _clear, _queueSummary]);
-        _videoList = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, AllowDrop = true, Font = new Font("Segoe UI", 8.25F), Scrollable = false, HeaderStyle = ColumnHeaderStyle.Nonclickable };
-        _videoList.Columns.Add("#", 36);
-        _videoList.Columns.Add("Archivo", 390);
-        _videoList.Columns.Add("Duración", 85);
-        _videoList.Columns.Add("Estado", 135);
-        _videoList.Columns.Add("Avance", 80);
-        _videoList.Columns.Add("Restante", 105);
-        _videoList.Resize += (_, _) => _videoList.Columns[1].Width = Math.Max(200, _videoList.ClientSize.Width - (36 + 85 + 135 + 80 + 105 + 24));
-        _videoList.SelectedIndexChanged += (_, _) => UpdateControls();
-        box.Controls.Add(_videoList);
-        box.Controls.Add(top);
+
+        var box = new GroupBox
+        {
+            Text = "1. Videos", Dock = DockStyle.Fill, Font = Font,
+            Padding = new Padding(_groupPadX, _groupPadY, _groupPadX, _groupPadY), Margin = Padding.Empty
+        };
+        var host = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight));
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, _videoListHeight));
+        host.Controls.Add(top, 0, 0);
+        host.Controls.Add(_videoList, 0, 1);
+        box.Controls.Add(host);
+        _videosBoxHeight = GroupOverhead(box) + _buttonHeight + _videoListHeight;
+        AdjustVideoColumns();
         return box;
+    }
+
+    private static (int HeaderHeight, int ChromeHeight) MeasureListView(Font font, Size imageSize)
+    {
+        var probe = new ListView
+        {
+            View = View.Details, Font = font, Scrollable = false,
+            HeaderStyle = ColumnHeaderStyle.Nonclickable, Size = new Size(400, 120)
+        };
+        var images = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = imageSize };
+        var bitmap = new Bitmap(imageSize.Width, imageSize.Height);
+        try
+        {
+            images.Images.Add(bitmap);
+            probe.SmallImageList = images;
+            probe.Columns.Add("A", 100);
+            probe.Items.Add("x");
+            probe.CreateControl();
+            return (probe.Items[0].Bounds.Y, probe.Height - probe.ClientSize.Height);
+        }
+        finally
+        {
+            probe.Dispose();
+            images.Dispose();
+            bitmap.Dispose();
+        }
+    }
+
+    private void AdjustVideoColumns()
+    {
+        if (_videoList is null || _videoList.Columns.Count < 2) return;
+        var clientWidth = _videoList.ClientSize.Width;
+        if (clientWidth <= 0)
+            clientWidth = Math.Max(S(320), S(WindowLogicalWidth) - _mainView.Padding.Horizontal - _groupPadX * 2 - 4);
+        _videoList.Columns[1].Width = Math.Max(S(160), clientWidth - _videoFixedColumns - 1);
     }
 
     private Control BuildOptions()
     {
-        var box = new GroupBox { Text = "2. Opciones", Dock = DockStyle.Fill, Padding = new Padding(8) };
-        var host = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, AutoScroll = false };
-        host.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-        host.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
-        host.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = false, Margin = Padding.Empty };
-        _language = Combo(["Español", "Detección automática"], 155);
-        _output = new TextBox { Width = 275, Text = _paths.DefaultOutputDirectory };
-        var browse = Button("Examinar…", (_, _) => ChooseOutput());
-        _llmModels = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240 };
+        var box = new GroupBox
+        {
+            Text = "2. Opciones", Dock = DockStyle.Fill, Font = Font,
+            Padding = new Padding(_groupPadX, _groupPadY, _groupPadX, _groupPadY), Margin = Padding.Empty
+        };
+        var host = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+        _llmModels = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = Font };
         _llmModels.SelectedIndexChanged += async (_, _) => await ModelSelectionChangedAsync();
         _chooseLlmFolder = Button("Elegir carpeta…", (_, _) => ChooseModelFolder());
-        _refreshLlm = Button("Actualizar", (_, _) => RefreshModelCatalog());
-        var modelPanel = new Panel { Width = 448, Height = 46, Margin = new Padding(4, 0, 8, 0) };
-        modelPanel.Controls.Add(new Label { Text = "Archivo local (GGUF)", AutoSize = true, Location = new Point(0, 0) });
-        _llmModels.Location = new Point(0, 20);
-        _chooseLlmFolder.AutoSize = false; _chooseLlmFolder.Size = new Size(102, 26); _chooseLlmFolder.Location = new Point(246, 19);
-        _refreshLlm.AutoSize = false; _refreshLlm.Size = new Size(82, 26); _refreshLlm.Location = new Point(354, 19);
-        modelPanel.Controls.AddRange([_llmModels, _chooseLlmFolder, _refreshLlm]);
-        _diagram = new CheckBox { Text = "Diagrama de proceso", AutoSize = true, Checked = false, Margin = new Padding(8, 6, 4, 0) };
-        _timestamps = new CheckBox { Text = "Marcas de tiempo", AutoSize = true, Checked = false, Margin = new Padding(12, 6, 4, 0) };
-        flow.Controls.Add(modelPanel);
-        flow.Controls.Add(Field("Idioma", _language));
-        flow.Controls.Add(Field("Carpeta de salida", _output, browse));
-        host.Controls.Add(flow, 0, 0);
-        var checks = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = false, Margin = Padding.Empty, Padding = new Padding(8, 0, 0, 0) };
-        checks.Controls.AddRange([_diagram, _timestamps]);
-        host.Controls.Add(checks, 0, 1);
-        var validation = new GroupBox { Text = "Validación del modelo escogido", Dock = DockStyle.Fill, Padding = new Padding(8, 2, 8, 4) };
-        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2 };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
+        var llmField = BuildField("LLM Local", _llmModels, _chooseLlmFolder, S(16));
+
+        _language = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = Font };
+        _language.Items.AddRange(["Detección automática", "Español"]);
+        _language.SelectedIndex = 0;
+        var languageField = BuildField("Idioma", _language, null, S(16));
+
+        _output = new TextBox { Text = _paths.DefaultOutputDirectory, Font = Font };
+        _browseOutput = Button("Examinar…", (_, _) => ChooseOutput());
+        var outputField = BuildField("Carpeta de salida", _output, _browseOutput, 0);
+
+        var fields = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(380) + S(16)));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(190) + S(16)));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        fields.RowStyles.Add(new RowStyle(SizeType.Absolute, _titleRowHeight + _buttonHeight));
+        fields.Controls.Add(llmField, 0, 0);
+        fields.Controls.Add(languageField, 1, 0);
+        fields.Controls.Add(outputField, 2, 0);
+
+        var validation = new GroupBox
+        {
+            Text = "Validación del modelo escogido", Dock = DockStyle.Fill, Font = Font,
+            Padding = new Padding(_groupPadX, _groupPadY, _groupPadX, _groupPadY), Margin = Padding.Empty
+        };
+        var validationHost = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
+        var spacer = Math.Max(0, _processLeftWidth - _groupPadX);
+        validationHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, spacer));
+        validationHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        validationHost.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(200)));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 14));
-        _validationName = new Label { Text = "Sin modelo", AutoEllipsis = true, Dock = DockStyle.Fill, Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
-        _validationCurrent = new Label { Text = "Seleccione un archivo GGUF para validarlo.", AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(8, 0, 8, 0) };
-        _validationStatus = new Label { Text = "Sin modelo", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 2, 8, 0) };
-        _validationPercent = new Label { Text = "0 %", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 2, 0, 0) };
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, _titleRowHeight));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, _barRowHeight));
+        _validationName = new Label
+        {
+            Text = "Sin modelo", AutoSize = false, AutoEllipsis = true, Dock = DockStyle.Fill,
+            Font = new Font(Font, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty
+        };
+        _validationCurrent = new Label
+        {
+            Text = "Seleccione un archivo GGUF para validarlo.", AutoSize = false, AutoEllipsis = true,
+            Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(S(8), 0, S(8), 0)
+        };
+        _validationStatus = new Label
+        {
+            Text = "Sin modelo", AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            TextAlign = ContentAlignment.MiddleRight, Margin = new Padding(S(8), 0, 0, 0)
+        };
         grid.Controls.Add(_validationName, 0, 0);
         grid.Controls.Add(_validationCurrent, 1, 0);
         grid.Controls.Add(_validationStatus, 2, 0);
-        grid.Controls.Add(_validationPercent, 3, 0);
         _validationTooltip.SetToolTip(_validationCurrent, _validationCurrent.Text);
         _validationTooltip.SetToolTip(_validationName, _validationName.Text);
-        _validationBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2), Height = 10 };
-        grid.Controls.Add(_validationBar, 0, 1);
-        grid.SetColumnSpan(_validationBar, 4);
-        validation.Controls.Add(grid);
+        _validationBar = new GreenProgressBar();
+        _validationPercent = PercentLabel("0 %");
+        var barLine = BuildBarLine(_validationBar, _validationPercent);
+        grid.Controls.Add(barLine, 0, 1);
+        grid.SetColumnSpan(barLine, 3);
+        validationHost.Controls.Add(grid, 1, 0);
+        validation.Controls.Add(validationHost);
+        var validationHeight = GroupOverhead(validation) + _titleRowHeight + _barRowHeight;
+
+        var optionsLineHeight = _titleRowHeight + _buttonHeight;
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, optionsLineHeight));
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, _boxGap));
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, validationHeight));
+        host.Controls.Add(fields, 0, 0);
         host.Controls.Add(validation, 0, 2);
         box.Controls.Add(host);
+        _optionsBoxHeight = GroupOverhead(box) + optionsLineHeight + _boxGap + validationHeight;
         return box;
+    }
+
+    private Control BuildField(string caption, Control main, Control? trailing, int rightGap)
+    {
+        var panel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = Padding.Empty,
+            Margin = new Padding(0, 0, rightGap, 0), AutoScroll = false
+        };
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, _titleRowHeight));
+        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight));
+        var label = new Label { Text = caption, AutoSize = true, Font = Font, Margin = Padding.Empty, Anchor = AnchorStyles.Left };
+        panel.Controls.Add(label, 0, 0);
+        if (trailing is null)
+        {
+            main.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            main.Margin = Padding.Empty;
+            panel.Controls.Add(main, 0, 1);
+        }
+        else
+        {
+            var row = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, trailing.Width));
+            row.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight));
+            main.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            main.Margin = new Padding(0, 0, S(6), 0);
+            trailing.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            trailing.Margin = Padding.Empty;
+            row.Controls.Add(main, 0, 0);
+            row.Controls.Add(trailing, 1, 0);
+            panel.Controls.Add(row, 0, 1);
+        }
+        return panel;
     }
 
     private Control BuildProcess()
     {
-        var box = new GroupBox { Text = "3. Proceso", Dock = DockStyle.Fill, Padding = new Padding(8) };
-        var host = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(0, 5, 0, 0) };
-        host.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 115));
-        host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        host.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(0) };
-        _start = ProcessButton("Iniciar", async (_, _) => await StartQueueAsync());
-        _pause = ProcessButton("Pausar", async (_, _) => await PauseAsync());
-        _cancel = ProcessButton("Cancelar", (_, _) => CancelWork());
-        buttons.Controls.AddRange([_start, _pause, _cancel]);
-        host.Controls.Add(buttons, 0, 0);
-        var bars = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 7, ColumnCount = 3, Padding = new Padding(0, 0, 4, 0) };
+        var box = new GroupBox
+        {
+            Text = "3. Proceso", Dock = DockStyle.Fill, Font = Font,
+            Padding = new Padding(_groupPadX, _groupPadY, _groupPadX, _groupPadY), Margin = Padding.Empty
+        };
+        var processWidth = new[] { "Iniciar", "Pausar", "Cancelar" }.Max(ButtonWidth);
+        _start = ProcessButton("Iniciar", processWidth, async (_, _) => await StartQueueAsync());
+        _pause = ProcessButton("Pausar", processWidth, async (_, _) => await PauseAsync());
+        _cancel = ProcessButton("Cancelar", processWidth, (_, _) => CancelWork());
+        _diagram = new CheckBox
+        {
+            Text = "Diagrama de proceso", AutoSize = true, Font = Font, Checked = false,
+            Margin = new Padding(0, 0, S(14), 0)
+        };
+        _timestamps = new CheckBox
+        {
+            Text = "Marcas de tiempo", AutoSize = true, Font = Font, Checked = false,
+            Margin = Padding.Empty
+        };
+        var processButtonsWidth = processWidth * 3 + S(6) * 3;
+        var checkBoxesWidth = _diagram.PreferredSize.Width + S(14) + _timestamps.PreferredSize.Width;
+        _processLeftWidth = Math.Max(processButtonsWidth, checkBoxesWidth) + S(10);
+
+        _microLabel = TitleLabel("Subtarea actual: —");
+        _microBar = new GreenProgressBar();
+        _microPercent = PercentLabel("—");
+        _activeTask = TitleLabel("Tarea actual: —");
+        _stageBar = new GreenProgressBar();
+        _stagePercent = PercentLabel("—");
+        _globalCaption = TitleLabel("Progreso global: —");
+        _globalBar = new GreenProgressBar();
+        _globalPercent = PercentLabel("—");
+        _times = TitleLabel("Transcurrido — · Restante ≈ — · Fin estimado — · Velocidad —");
+
+        var bars = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 10, Padding = new Padding(0, 0, _groupPadX, 0),
+            Margin = Padding.Empty, AutoScroll = false
+        };
         bars.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        bars.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
-        bars.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 3));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
-        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
-        bars.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        _microLabel = new Label { Text = "Subtarea actual: —", AutoSize = true, ForeColor = SystemColors.ControlText };
-        _microBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
-        _microPercent = new Label { Text = "—", AutoSize = true, Margin = new Padding(18, 5, 0, 0) };
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, _titleRowHeight));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, _barRowHeight));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, _barGap));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, _titleRowHeight));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, _barRowHeight));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, _barGap));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, _titleRowHeight));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, _barRowHeight));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, _barGap));
+        bars.RowStyles.Add(new RowStyle(SizeType.Absolute, _titleRowHeight));
         bars.Controls.Add(_microLabel, 0, 0);
-        bars.SetColumnSpan(_microLabel, 2);
-        bars.Controls.Add(_microBar, 0, 1);
-        bars.Controls.Add(_microPercent, 1, 1);
-        _activeTask = new Label { Text = "Tarea actual: —", AutoSize = true, ForeColor = SystemColors.ControlText };
-        _stageBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
-        _stagePercent = new Label { Text = "—", AutoSize = true, Margin = new Padding(18, 5, 0, 0) };
-        bars.Controls.Add(_activeTask, 0, 2);
-        bars.SetColumnSpan(_activeTask, 2);
-        bars.Controls.Add(_stageBar, 0, 3);
-        bars.Controls.Add(_stagePercent, 1, 3);
-        _globalCaption = new Label { Text = "Progreso global: —", AutoSize = true };
-        bars.Controls.Add(_globalCaption, 0, 4);
-        bars.SetColumnSpan(_globalCaption, 2);
-        _globalBar = new GreenProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
-        _globalPercent = new Label { Text = "—", AutoSize = true, Margin = new Padding(18, 5, 0, 0) };
-        bars.Controls.Add(_globalBar, 0, 5);
-        bars.Controls.Add(_globalPercent, 1, 5);
-        _times = new Label { Text = "Transcurrido — · Restante ≈ — · Fin estimado — · Velocidad —", AutoSize = true, Margin = new Padding(0, 4, 0, 0), ForeColor = SystemColors.ControlText };
-        bars.Controls.Add(_times, 0, 6);
-        bars.SetColumnSpan(_times, 2);
+        bars.Controls.Add(BuildBarLine(_microBar, _microPercent), 0, 1);
+        bars.Controls.Add(_activeTask, 0, 3);
+        bars.Controls.Add(BuildBarLine(_stageBar, _stagePercent), 0, 4);
+        bars.Controls.Add(_globalCaption, 0, 6);
+        bars.Controls.Add(BuildBarLine(_globalBar, _globalPercent), 0, 7);
+        bars.Controls.Add(_times, 0, 9);
+        var barsHeight = _titleRowHeight * 4 + _barRowHeight * 3 + _barGap * 3;
+
+        var left = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = Padding.Empty,
+            Margin = Padding.Empty, AutoScroll = false
+        };
+        left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight));
+        left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var buttonRow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
+            AutoScroll = false, Margin = Padding.Empty, Padding = Padding.Empty
+        };
+        _start.Margin = new Padding(0, 0, S(6), 0);
+        _pause.Margin = new Padding(0, 0, S(6), 0);
+        _cancel.Margin = Padding.Empty;
+        buttonRow.Controls.AddRange([_start, _pause, _cancel]);
+        var checkRow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
+            AutoScroll = false, Margin = Padding.Empty, Padding = new Padding(0, S(8), 0, 0)
+        };
+        checkRow.Controls.AddRange([_diagram, _timestamps]);
+        left.Controls.Add(buttonRow, 0, 0);
+        left.Controls.Add(checkRow, 0, 1);
+
+        var host = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = Padding.Empty,
+            Margin = Padding.Empty, AutoScroll = false
+        };
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, _processLeftWidth));
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, barsHeight));
+        host.Controls.Add(left, 0, 0);
         host.Controls.Add(bars, 1, 0);
         box.Controls.Add(host);
+        _processBoxHeight = GroupOverhead(box) + barsHeight;
         return box;
     }
+
+    private TableLayoutPanel BuildBarLine(GreenProgressBar bar, Label percent)
+    {
+        var line = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = Padding.Empty,
+            Margin = Padding.Empty, AutoScroll = false
+        };
+        line.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        line.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, _barValueWidth));
+        line.RowStyles.Add(new RowStyle(SizeType.Absolute, _barRowHeight));
+        bar.Height = _barHeight;
+        bar.Dock = DockStyle.None;
+        bar.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
+        bar.Margin = new Padding(0, Math.Max(0, (_barRowHeight - _barHeight) / 2), 0, 0);
+        percent.AutoSize = true;
+        percent.Font = Font;
+        percent.Dock = DockStyle.None;
+        percent.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        percent.TextAlign = ContentAlignment.MiddleRight;
+        percent.Margin = Padding.Empty;
+        line.Controls.Add(bar, 0, 0);
+        line.Controls.Add(percent, 1, 0);
+        return line;
+    }
+
+    private Label TitleLabel(string text) => new()
+    {
+        Text = text, AutoSize = true, Font = Font, ForeColor = SystemColors.ControlText,
+        Margin = Padding.Empty, Anchor = AnchorStyles.Left
+    };
+
+    private Label PercentLabel(string text) => new()
+    {
+        Text = text, AutoSize = true, Font = Font, ForeColor = SystemColors.ControlText,
+        TextAlign = ContentAlignment.MiddleRight
+    };
 
     private Control BuildResults()
     {
-        var box = new GroupBox { Text = "4. Resultados del video seleccionado", Dock = DockStyle.Fill, Padding = new Padding(8) };
-        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true };
-        _openFolder = Button("Abrir carpeta", (_, _) => OpenOutput(""));
-        _resultStatus = new Label { AutoSize = true, Margin = new Padding(20, 8, 0, 0), ForeColor = Color.FromArgb(86, 104, 122) };
-        _openFolder.Size = new Size(137, 29);
-        _openFolder.AutoSize = false;
-        flow.Controls.AddRange([_openFolder, _resultStatus]);
-        box.Controls.Add(flow);
-        return box;
-    }
-
-    private static Button Button(string text, EventHandler click)
-    {
-        var control = new Button { Text = text, AutoSize = true, MinimumSize = new Size(78, 29), Margin = new Padding(3, 3, 6, 3), UseVisualStyleBackColor = true };
-        control.Click += click;
-        return control;
-    }
-
-    private static Button ProcessButton(string text, EventHandler click)
-    {
-        var button = new Button { Text = text, Size = new Size(105, 29), Margin = new Padding(0, 0, 0, 10), UseVisualStyleBackColor = true };
-        button.Click += click;
-        return button;
-    }
-
-    private static ComboBox Combo(string[] items, int width)
-    {
-        var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = width };
-        combo.Items.AddRange(items);
-        combo.SelectedIndex = 0;
-        return combo;
-    }
-
-    private static Control Field(string caption, Control control, Control? trailing = null)
-    {
-        var panel = new Panel { AutoSize = true, Margin = new Padding(4, 0, 12, 6) };
-        var label = new Label { Text = caption, AutoSize = true, Location = new Point(0, 0) };
-        control.Location = new Point(0, 20);
-        panel.Controls.Add(label);
-        panel.Controls.Add(control);
-        if (trailing is not null)
+        var box = new GroupBox
         {
-            trailing.Location = new Point(control.Right + 5, 18);
-            panel.Controls.Add(trailing);
-        }
-        panel.Size = new Size((trailing?.Right ?? control.Right) + 2, 48);
-        return panel;
+            Text = "4. Resultados del video seleccionado", Dock = DockStyle.Fill, Font = Font,
+            Padding = new Padding(_groupPadX, _groupPadY, _groupPadX, _groupPadY), Margin = Padding.Empty
+        };
+        var flow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
+            AutoScroll = false, Margin = Padding.Empty, Padding = Padding.Empty
+        };
+        _openFolder = Button("Abrir carpeta", (_, _) => OpenOutput(""));
+        _openFolder.Margin = new Padding(0, 0, S(12), 0);
+        _generateTxt = Button("Generar TXT", async (_, _) => await GenerateTxtAsync());
+        _generateTxt.Margin = new Padding(0, 0, S(12), 0);
+        _resultStatus = new Label
+        {
+            AutoSize = true, Font = Font, ForeColor = Color.FromArgb(86, 104, 122),
+            Margin = new Padding(0, Math.Max(0, (_buttonHeight - Font.Height) / 2), 0, 0)
+        };
+        flow.Controls.AddRange([_openFolder, _generateTxt, _resultStatus]);
+        box.Controls.Add(flow);
+        _resultsBoxHeight = GroupOverhead(box) + _buttonHeight;
+        return box;
     }
 
     private void ShowAbout(bool show)
@@ -412,6 +696,7 @@ public sealed class MainForm : Form
     private void RefreshModelCatalog(string? preferredPath = null, bool startSelection = false)
     {
         preferredPath ??= _selectedLlmPath;
+        CancelValidation();
         _loadingModels = true;
         try
         {
@@ -429,8 +714,10 @@ public sealed class MainForm : Form
             {
                 _selectedLlmPath = null;
                 _validationCertificate = null;
+                _llmAnalyzer.SetModelPath("");
                 _validationName.Text = models.Count == 0 ? "Sin modelo" : "Seleccione un modelo";
-                _validationStatus.Text = "Pendiente";
+                _validationTooltip.SetToolTip(_validationName, _validationName.Text);
+                _validationStatus.Text = models.Count == 0 ? "Sin modelo" : "Pendiente";
                 SetValidationMessage(models.Count == 0
                     ? "Descargue externamente un archivo GGUF y pulse Elegir carpeta…."
                     : "Seleccione uno de los archivos encontrados.");
@@ -466,7 +753,6 @@ public sealed class MainForm : Form
     {
         _validationGeneration++;
         _validationCts?.Cancel();
-        _validationCts?.Dispose();
         _validationCts = null;
         _validationTask = null;
     }
@@ -475,12 +761,12 @@ public sealed class MainForm : Form
     {
         CancelValidation();
         var generation = _validationGeneration;
-        var cts = new CancellationTokenSource();
+        using var cts = new CancellationTokenSource();
         _validationCts = cts;
         _validationCertificate = null;
         _selectedLlmPath = path;
         _llmAnalyzer.SetModelPath(path);
-        _validationName.Text = Path.GetFileName(path);
+        SetValidationName(path);
         _validationStatus.Text = "Validando";
         SetValidationMessage("Preparando validación del archivo…");
         _validationPercentValue = 0;
@@ -514,6 +800,7 @@ public sealed class MainForm : Form
         }
         finally
         {
+            if (ReferenceEquals(_validationCts, cts)) _validationCts = null;
             if (generation == _validationGeneration) { _validationTask = null; UpdateControls(); }
         }
     }
@@ -521,12 +808,19 @@ public sealed class MainForm : Form
     private void ApplyValidationProgress(ValidationProgress value)
     {
         _validationPercentValue = Math.Clamp(value.Percent, 0, 100);
-        _validationName.Text = Path.GetFileName(value.ModelPath);
+        SetValidationName(value.ModelPath);
         _validationStatus.Text = value.Status;
         SetValidationMessage(value.Message);
         _validationPercent.Text = $"{_validationPercentValue:0} %";
         _validationBar.Value = (int)_validationPercentValue;
         _validationBar.Indeterminate = value.Indeterminate;
+    }
+
+    private void SetValidationName(string? path)
+    {
+        var name = string.IsNullOrWhiteSpace(path) ? "Sin modelo" : Path.GetFileName(path);
+        _validationName.Text = name;
+        _validationTooltip.SetToolTip(_validationName, string.IsNullOrWhiteSpace(path) ? name : path);
     }
 
     private void SetValidationMessage(string text, string? fullMessage = null)
@@ -537,18 +831,19 @@ public sealed class MainForm : Form
 
     private static string ShortValidationMessage(string message)
     {
-        var first = message.Split(['\r', '\n', '.'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .FirstOrDefault() ?? "No se pudo validar el archivo.";
-        return first.Length <= 90 ? first : first[..87].TrimEnd() + "…";
+        var clean = string.Join(" ", message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        if (clean.Length <= 90) return string.IsNullOrWhiteSpace(clean) ? "No se pudo validar el archivo." : clean;
+        var first = clean.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? clean;
+        return first.Length <= 87 ? first + "…" : first[..87].TrimEnd() + "…";
     }
 
     private void ApplyVerified(string path, ModelValidationCertificate certificate)
     {
         _validationCertificate = certificate;
         _validationPercentValue = 100;
-        _validationName.Text = Path.GetFileName(path);
+        SetValidationName(path);
         _validationStatus.Text = "Verificado";
-        SetValidationMessage("Apto para resumen, diagrama y entregables");
+        SetValidationMessage($"Apto para resumen, diagrama y entregables · {certificate.DurationSeconds:0.0} s");
         _validationPercent.Text = "100 %";
         _validationBar.Indeterminate = false;
         _validationBar.Value = 100;
@@ -558,7 +853,7 @@ public sealed class MainForm : Form
     private void ResetValidationPanel()
     {
         _validationPercentValue = 0;
-        _validationName.Text = _selectedLlmPath is null ? "Sin modelo" : Path.GetFileName(_selectedLlmPath);
+        SetValidationName(_selectedLlmPath);
         _validationStatus.Text = _selectedLlmPath is null ? "Sin modelo" : "Pendiente";
         SetValidationMessage(_selectedLlmPath is null ? "Seleccione un archivo GGUF." : "Se validará la compatibilidad antes de procesar.");
         _validationPercent.Text = "0 %";
@@ -575,9 +870,7 @@ public sealed class MainForm : Form
     }
 
     private bool HasValidModelCertificate() =>
-        _selectedLlmPath is not null && _validationCertificate?.IsValidFor(
-            _selectedLlmPath, _modelValidator.ToolFingerprint,
-            ModelCompatibilityValidator.ValidatorVersion, ModelCompatibilityValidator.SchemaVersion) == true;
+        _selectedLlmPath is not null && _modelValidator.IsCertificateValid(_selectedLlmPath, _validationCertificate);
 
     private JobRecord? SelectedJob => _videoList.SelectedItems.Count == 0 ? null : _videoList.SelectedItems[0].Tag as JobRecord;
 
@@ -601,12 +894,11 @@ public sealed class MainForm : Form
         if (_videoList.SelectedItems.Count == 0 && _jobs.Count > 0) _videoList.Items[0].Selected = true;
         _videoList.EndUpdate();
         var total = _jobs.Sum(j => j.DurationSeconds);
-        var capacity = _videoList.ClientSize.Height > 24
-            ? Math.Max(1, (_videoList.ClientSize.Height - 24) / Math.Max(16, _videoList.Font.Height + 5))
-            : 3;
-        _videoList.Scrollable = _jobs.Count > capacity;
+        const int capacity = VisibleVideoRows;
+        _videoList.Scrollable = false;
         var showing = _jobs.Count > capacity ? $" (mostrando {capacity} de {_jobs.Count})" : "";
-        _queueSummary.Text = $"{_jobs.Count} videos{showing} · {TimeText.Clock(total)} de audio en total";
+        var videoWord = _jobs.Count == 1 ? "video" : "videos";
+        _queueSummary.Text = $"{_jobs.Count} {videoWord}{showing} · {TimeText.Clock(total)} de audio en total";
         UpdateControls();
     }
 
@@ -674,7 +966,7 @@ public sealed class MainForm : Form
             job.Options = new JobOptions
             {
                 Perfil = "Máxima fidelidad (Whisper large-v3-turbo)",
-                Idioma = _language.SelectedIndex == 0 ? "es" : "auto",
+                Idioma = _language.SelectedIndex == 0 ? "auto" : "es",
                 UsoCpu = "Automático",
                 MarcasTiempo = _timestamps.Checked,
                 GenerarDiagrama = _diagram.Checked,
@@ -812,8 +1104,18 @@ public sealed class MainForm : Form
         _remove.Enabled = !running && selected is not null;
         _clear.Enabled = !running && _jobs.Count > 0;
         _add.Enabled = !running;
+        _llmModels.Enabled = !running;
+        _chooseLlmFolder.Enabled = !running;
+        _language.Enabled = !running;
+        _output.Enabled = !running;
+        _browseOutput.Enabled = !running;
+        _diagram.Enabled = !running;
+        _timestamps.Enabled = !running;
+        _videoList.Enabled = !running;
+        _videoList.ForeColor = running ? SystemColors.GrayText : SystemColors.WindowText;
         var ready = selected is { Status: JobStatus.Listo };
-        _openFolder.Enabled = ready;
+        _openFolder.Enabled = !running && ready;
+        _generateTxt.Enabled = !running && ready;
         _resultStatus.Text = ResultLabel(selected);
     }
 
@@ -835,6 +1137,24 @@ public sealed class MainForm : Form
     {
         try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
         catch (Exception ex) { _messageStatus.Text = "No se pudo abrir: " + ex.Message; }
+    }
+
+    private async Task GenerateTxtAsync()
+    {
+        var job = SelectedJob;
+        if (job is null || job.OutputDirectory is null || !Directory.Exists(job.OutputDirectory))
+        {
+            _messageStatus.Text = "La carpeta de resultados no existe"; return;
+        }
+        var transcript = await _store.LoadTranscriptAsync(job.Id, CancellationToken.None);
+        if (transcript is null || transcript.Segments.Count == 0)
+        { _messageStatus.Text = "No hay transcripción disponible para este video."; return; }
+        try
+        {
+            var path = await MeetingOutputs.GenerateTxtAsync(job, transcript, job.OutputDirectory, CancellationToken.None);
+            _messageStatus.Text = "TXT generado: " + Path.GetFileName(path);
+        }
+        catch (Exception ex) { _messageStatus.Text = "Error generando TXT: " + ex.Message; }
     }
 
     private void UpdateMetrics()
