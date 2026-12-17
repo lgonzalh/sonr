@@ -8,6 +8,30 @@ public sealed record Entregables(string Directory, string Txt, string Docx, stri
 
 public static class MeetingOutputs
 {
+    public static async Task<string> GenerateTxtAsync(
+        JobRecord job, TranscriptDocument transcript, string outputRoot, CancellationToken token)
+    {
+        var root = string.IsNullOrWhiteSpace(outputRoot) ? throw new InvalidOperationException("Falta la carpeta de salida.") : outputRoot;
+        Directory.CreateDirectory(root);
+        var name = SafeName(Path.GetFileNameWithoutExtension(job.DisplayName));
+        var final = Path.Combine(root, $"{name}-{job.Id.ToString("N")[..8]}-{DateTimeOffset.Now:yyyyMMdd-HHmmss}");
+        var staging = Path.Combine(root, $".{Path.GetFileName(final)}.generando");
+        if (Directory.Exists(staging)) Directory.Delete(staging, true);
+        Directory.CreateDirectory(staging);
+        try
+        {
+            var txt = Path.Combine(staging, "transcripcion.txt");
+            await File.WriteAllTextAsync(txt, RenderTxt(transcript, job.Options), new UTF8Encoding(true), token);
+            Directory.Move(staging, final);
+            return Path.Combine(final, "transcripcion.txt");
+        }
+        catch
+        {
+            if (Directory.Exists(staging)) Directory.Delete(staging, true);
+            throw;
+        }
+    }
+
     public static async Task<Entregables> GenerateAsync(
         JobRecord job, TranscriptDocument transcript, ResumenTranscripcion resumen,
         ProcesoDocumento? proceso, string outputRoot, String faviconDataUri, CancellationToken token)
