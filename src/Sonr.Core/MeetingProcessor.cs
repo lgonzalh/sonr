@@ -128,7 +128,7 @@ public sealed class MeetingProcessor
         try
         {
             await _store.AppendLogAsync(job.Id, "Generación de resumen y diagrama iniciada", CancellationToken.None);
-            var transcript = await LoadTranscriptOrSegmentosAsync(job.Id, token) ?? throw new InvalidDataException("No hay transcripción disponible.");
+            var transcript = await LoadTranscriptOrSegmentosAsync(job, token) ?? throw new InvalidDataException("No hay transcripción disponible.");
             
             job.Stage = ProcessingStage.Resumen;
             EmitMicro(job, "summary-generate", "Generando resumen", null, true);
@@ -159,9 +159,11 @@ public sealed class MeetingProcessor
             job.Stage = ProcessingStage.Documentos;
             EmitMicro(job, "documents-write", "Escribiendo resumen y diagrama", null, true);
             Report(job, 0, token);
-            // Use the existing output directory created by TranscribeAsync
-            var outputs = await MeetingOutputs.GenerateAsync(job, transcript, resumen, proceso, job.OutputDirectory!, "data:image/png;base64,AAAA", token);
-            // job.OutputDirectory already points to the correct folder, no need to update
+            var existingDir = !string.IsNullOrWhiteSpace(job.OutputDirectory) && Directory.Exists(job.OutputDirectory);
+            var outputRoot = existingDir ? job.OutputDirectory! : _paths.DefaultOutputDirectory;
+            var outputs = await MeetingOutputs.GenerateAsync(job, transcript, resumen, proceso, outputRoot,
+                "data:image/png;base64,AAAA", token, useExistingFolder: existingDir);
+            job.OutputDirectory = outputs.Directory;
             EmitMicro(job, "documents-verified", "Documentos verificados", 100, false);
             Report(job, 1, token);
             job.Status = JobStatus.Listo;
@@ -230,32 +232,35 @@ public sealed class MeetingProcessor
         }
     }
 
-    private async Task<TranscriptDocument?> LoadTranscriptOrSegmentosAsync(Guid jobId, CancellationToken token)
+    private async Task<TranscriptDocument?> LoadTranscriptOrSegmentosAsync(JobRecord job, CancellationToken token)
     {
-        var transcript = await _store.LoadTranscriptAsync(jobId, token);
-        if (transcript is not null) return transcript;
-
-        var segmentosPath = Path.Combine(_paths.JobDirectory(jobId), "segmentos.jsonl");
-        if (!File.Exists(segmentosPath)) return null;
-
-        var segments = new List<TranscriptSegment>();
-        foreach (var line in await File.ReadAllLinesAsync(segmentosPath, token))
+        var segmentosPath = Path.Combine(_paths.JobDirectory(job.Id), "segmentos.jsonl");
+        if (File.Exists(segmentosPath))
         {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            try
+            var segments = new List<TranscriptSegment>();
+            foreach (var line in await File.ReadAllLinesAsync(segmentosPath, token))
             {
-                var segment = JsonSerializer.Deserialize<TranscriptSegment>(line, JsonOptions);
-                if (segment is not null) segments.Add(segment);
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                try
+                {
+                    var segment = JsonSerializer.Deserialize<TranscriptSegment>(line, JsonOptions);
+                    if (segment is not null) segments.Add(segment);
+                }
+                catch (JsonException) { }
             }
-            catch { }
+            if (segments.Count > 0)
+            {
+                return new TranscriptDocument
+                {
+                    SourceName = job.DisplayName,
+                    Language = job.Options.Idioma,
+                    DurationSeconds = Math.Max(job.DurationSeconds, segments.Max(s => s.EndSeconds)),
+                    Segments = segments
+                };
+            }
         }
 
-        return new TranscriptDocument
-        {
-            SourceName = "segmentos.jsonl",
-            DurationSeconds = segments.LastOrDefault()?.EndSeconds ?? 0,
-            Segments = segments
-        };
+        return await _store.LoadTranscriptAsync(job.Id, token);
     }
 
     private sealed class ActionProgress(Action<double> report) : IProgress<double>

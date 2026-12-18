@@ -443,8 +443,8 @@ public sealed class MainForm : Form
             Padding = new Padding(_groupPadX, _groupPadY, _groupPadX, _groupPadY), Margin = Padding.Empty
         };
 
-        var flowAWidth = new[] { "Iniciar transcripción", "Pausar", "Cancelar" }.Max(ButtonWidth);
-        _start = ProcessButton("Iniciar transcripción", flowAWidth, async (_, _) => await StartTranscriptionAsync());
+        var flowAWidth = new[] { "Iniciar", "Pausar", "Cancelar" }.Max(ButtonWidth);
+        _start = ProcessButton("Iniciar", flowAWidth, async (_, _) => await StartTranscriptionAsync());
         _pause = ProcessButton("Pausar", flowAWidth, async (_, _) => await PauseAsync());
         _cancel = ProcessButton("Cancelar", flowAWidth, (_, _) => CancelWork());
         _timestamps = new CheckBox
@@ -874,6 +874,8 @@ public sealed class MainForm : Form
     private static string ShortMessage(string? message, string fallback = "Error desconocido.")
     {
         var clean = string.Join(" ", (message ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        clean = clean.Replace("objeto JSON válido", "respuesta utilizable", StringComparison.OrdinalIgnoreCase)
+            .Replace("JSON válido", "respuesta utilizable", StringComparison.OrdinalIgnoreCase);
         var rawStart = clean.IndexOf("Inicio:", StringComparison.Ordinal);
         if (rawStart > 0) clean = clean[..rawStart].TrimEnd(' ', '.', ':', '·');
         if (string.IsNullOrWhiteSpace(clean)) return fallback;
@@ -989,6 +991,7 @@ public sealed class MainForm : Form
             : _jobs.FirstOrDefault(j => j.Status is JobStatus.EnCola or JobStatus.Pausado or JobStatus.Cancelado or JobStatus.Error);
         if (next is null) { _messageStatus.Text = "No hay trabajos pendientes de transcripción"; return; }
         _pauseRequested = false;
+        ResetFlowProgress("Preparando transcripción");
         _cts = new CancellationTokenSource();
         _runTask = RunTranscriptionQueueAsync(next, _cts.Token);
         UpdateControls();
@@ -1018,6 +1021,7 @@ public sealed class MainForm : Form
             return;
         }
         _pauseRequested = false;
+        ResetFlowProgress("Preparando resumen y diagrama");
         _cts = new CancellationTokenSource();
         _runTask = RunSummaryAndDiagramAsync(selected, _cts.Token);
         UpdateControls();
@@ -1082,7 +1086,7 @@ public sealed class MainForm : Form
     private async Task RunSummaryAndDiagramAsync(JobRecord job, CancellationToken token)
     {
         BlockSleep();
-        job.OutputDirectory = _output.Text;
+        if (string.IsNullOrWhiteSpace(job.OutputDirectory)) job.OutputDirectory = _output.Text;
         job.ProgressPercent = 0;
         job.Error = null;
         _started[job.Id] = DateTimeOffset.UtcNow;
@@ -1202,6 +1206,18 @@ public sealed class MainForm : Form
         _microPercent.Text = "0 %";
     }
 
+    private void ResetFlowProgress(string microTitle)
+    {
+        ResetMicro(microTitle);
+        _stageBar.Value = 0;
+        _stagePercent.Text = "0 %";
+        _globalBar.Value = 0;
+        _globalPercent.Text = "0 %";
+        _activeTask.Text = "Tarea actual: -";
+        _globalCaption.Text = "Progreso global: -";
+        _times.Text = "Transcurrido - · Restante ~ - · Fin estimado - · Velocidad -";
+    }
+
     private static TimeSpan EstimateRemainingTotal(IEnumerable<(double Percent, double DurationSeconds)> queue, double speed)
     {
         var media = queue.Sum(j => j.DurationSeconds * (1 - j.Percent / 100));
@@ -1231,8 +1247,8 @@ public sealed class MainForm : Form
         _timestamps.Enabled = !running;
         _videoList.Enabled = !running;
         _videoList.ForeColor = running ? SystemColors.GrayText : SystemColors.WindowText;
-        var ready = selected is { Status: JobStatus.Listo };
-        _openFolder.Enabled = !running && ready;
+        var ready = selected is { Status: JobStatus.Listo or JobStatus.Transcrito };
+        _openFolder.Enabled = !running && ready && !string.IsNullOrWhiteSpace(selected?.OutputDirectory);
         _resultStatus.Text = ResultLabel(selected);
         _resultStatus.Tag = selected is { Status: JobStatus.Error } ? selected.Error : null;
         _validationTooltip.SetToolTip(_resultStatus, selected is { Status: JobStatus.Error } && !string.IsNullOrWhiteSpace(selected.Error) ? selected.Error : _resultStatus.Text);

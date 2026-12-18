@@ -156,8 +156,9 @@ public sealed class CoreTests
         Assert.DoesNotContain(microTasks, m => m.Title.Contains("whisper", StringComparison.OrdinalIgnoreCase) ||
             m.Title.Contains("large-v3", StringComparison.OrdinalIgnoreCase) || m.Title.Contains("turbo", StringComparison.OrdinalIgnoreCase));
         Assert.Contains("Resumen de prueba", (await store.LoadTranscriptAsync(job.Id))!.Segments[0].Text + " Resumen de prueba");
-        // Flow A generates TXT, Flow B generates DOCX - both in same folder = 2 files
-        Assert.Equal(1, Directory.GetFiles(job.OutputDirectory!).Length);
+        // Flow A generates TXT, Flow B adds DOCX in the same folder = 2 files
+        var files = Directory.GetFiles(job.OutputDirectory!).Select(f => Path.GetFileName(f)!).Order().ToArray();
+        Assert.Equal(["resumen_transcripcion.docx", "transcripcion.txt"], files);
     }
 
     [Fact]
@@ -169,9 +170,56 @@ public sealed class CoreTests
         var analyzer = new FakeAnalyzer();
         var processor = new MeetingProcessor(paths, store, new FakeMedia(), new FakeEngine(), analyzer);
         await processor.ProcessAsync(job, Path.Combine(temp.Path, "salida"), "data:image/png;base64,AAAA", default);
-        // Flow B with diagram: DOCX + HTML = 2 files (TXT is in Flow A)
-        Assert.Equal(1, Directory.GetFiles(job.OutputDirectory!).Length);
+        // Flow A TXT + Flow B DOCX and HTML in the same folder = 3 files
+        var files = Directory.GetFiles(job.OutputDirectory!).Select(f => Path.GetFileName(f)!).Order().ToArray();
+        Assert.Equal(["diagrama_proceso.html", "resumen_transcripcion.docx", "transcripcion.txt"], files);
         Assert.True(analyzer.AskedForProcess);
+    }
+
+    [Fact]
+    public async Task FlowA_transcribes_and_writes_txt_and_segmentos_without_llm()
+    {
+        using var temp = new TempDirectory();
+        var paths = new AppPaths(temp.Path); var store = new JobStore(paths);
+        var job = NewJob(temp); await store.SaveJobAsync(job);
+        var analyzer = new ThrowingAnalyzer();
+        var processor = new MeetingProcessor(paths, store, new FakeMedia(), new FakeEngine(), analyzer);
+        await processor.TranscribeAsync(job, Path.Combine(temp.Path, "salida"), default);
+        Assert.Equal(JobStatus.Transcrito, job.Status);
+        Assert.NotNull(job.OutputDirectory);
+        Assert.True(File.Exists(Path.Combine(job.OutputDirectory!, "transcripcion.txt")));
+        Assert.False(File.Exists(Path.Combine(job.OutputDirectory!, "resumen_transcripcion.docx")));
+        var segmentos = Path.Combine(paths.JobDirectory(job.Id), "segmentos.jsonl");
+        Assert.True(File.Exists(segmentos));
+        var lines = (await File.ReadAllLinesAsync(segmentos)).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
+        Assert.Equal(SampleTranscript().Segments.Count, lines.Length);
+        Assert.False(analyzer.Called);
+    }
+
+    [Fact]
+    public async Task FlowB_uses_segmentos_jsonl_and_outputs_docx_without_diagram()
+    {
+        using var temp = new TempDirectory();
+        var paths = new AppPaths(temp.Path); var store = new JobStore(paths);
+        var job = NewJob(temp);
+        job.Status = JobStatus.Transcrito;
+        job.OutputDirectory = Path.Combine(temp.Path, "resultado");
+        Directory.CreateDirectory(job.OutputDirectory);
+        await File.WriteAllTextAsync(Path.Combine(job.OutputDirectory, "transcripcion.txt"), "texto previo");
+        var segmentosPath = Path.Combine(paths.JobDirectory(job.Id), "segmentos.jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(segmentosPath)!);
+        var options = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        await File.WriteAllLinesAsync(segmentosPath, SampleTranscript().Segments.Select(s => System.Text.Json.JsonSerializer.Serialize(s)));
+        await store.SaveJobAsync(job);
+        var analyzer = new CapturingAnalyzer();
+        var processor = new MeetingProcessor(paths, store, new FakeMedia(), new BlockingEngine(), analyzer);
+        await processor.AnalyzeAsync(job, default);
+        Assert.Equal(JobStatus.Listo, job.Status);
+        Assert.Equal(SampleTranscript().Segments.Count, analyzer.LastTranscript!.Segments.Count);
+        Assert.True(File.Exists(Path.Combine(job.OutputDirectory!, "transcripcion.txt")));
+        Assert.True(File.Exists(Path.Combine(job.OutputDirectory!, "resumen_transcripcion.docx")));
+        Assert.False(File.Exists(Path.Combine(job.OutputDirectory!, "diagrama_proceso.html")));
+        Assert.False(analyzer.AskedForProcess);
     }
 
     [Fact]
@@ -679,7 +727,20 @@ public sealed class CoreTests
         public bool AskedForProcess { get; private set; }
         public Task<ResumenTranscripcion> ResumirAsync(TranscriptDocument t, JobOptions o, IProgress<double> p, CancellationToken c) { p.Report(1); return Task.FromResult(SampleSummary()); }
         public Task<ProcesoDocumento> ExtraerProcesoAsync(TranscriptDocument t, ResumenTranscripcion r, JobOptions o, IProgress<double> p, CancellationToken c) { AskedForProcess = true; p.Report(1); return Task.FromResult(SampleProcess()); }
-        }
+    }
+    private sealed class ThrowingAnalyzer : IAnalizadorLocal
+    {
+        public bool Called { get; private set; }
+        public Task<ResumenTranscripcion> ResumirAsync(TranscriptDocument t, JobOptions o, IProgress<double> p, CancellationToken c) { Called = true; throw new InvalidOperationException("No debe usarse en flujo A."); }
+        public Task<ProcesoDocumento> ExtraerProcesoAsync(TranscriptDocument t, ResumenTranscripcion r, JobOptions o, IProgress<double> p, CancellationToken c) { Called = true; throw new InvalidOperationException("No debe usarse en flujo A."); }
+    }
+    private sealed class CapturingAnalyzer : IAnalizadorLocal
+    {
+        public bool AskedForProcess { get; private set; }
+        public TranscriptDocument? LastTranscript { get; private set; }
+        public Task<ResumenTranscripcion> ResumirAsync(TranscriptDocument t, JobOptions o, IProgress<double> p, CancellationToken c) { LastTranscript = t; p.Report(1); return Task.FromResult(SampleSummary()); }
+        public Task<ProcesoDocumento> ExtraerProcesoAsync(TranscriptDocument t, ResumenTranscripcion r, JobOptions o, IProgress<double> p, CancellationToken c) { AskedForProcess = true; p.Report(1); return Task.FromResult(SampleProcess()); }
+    }
     [Fact]
     public void UI_has_no_whisper_in_visible_strings()
     {
@@ -729,6 +790,11 @@ public sealed class CoreTests
             Assert.Contains("\"additionalProperties\":false", json);
             Assert.Contains("\"required\":", json);
             Assert.Contains("maxLength", json);
+            if (name is "BlockSchema" or "TitleShortenSchema")
+            {
+                Assert.DoesNotContain("carriles", json);
+                Assert.DoesNotContain("flechas", json);
+            }
         }
 
         var sanitized = LlamaLocalAnalyzer.SanitizeJson("```json\n<think>x</think>Prefijo {\"a\":1} sufijo```");
@@ -751,6 +817,100 @@ public sealed class CoreTests
         Assert.NotNull(label);
         Assert.True(label!.Length <= 90);
         Assert.DoesNotContain("Inicio: {", label);
+        Assert.DoesNotContain("JSON válido", label, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Block_pipeline_cleans_repetitions_applies_glossary_and_splits_by_topic_and_length()
+    {
+        var transcript = new TranscriptDocument
+        {
+            DurationSeconds = 400,
+            Segments =
+            [
+                new(0, 10, "Revisamos el presupuesto anual del proyecto con el equipo de finanzas y contabilidad para aprobar cada partida prevista."),
+                new(10, 20, "Revisamos el presupuesto anual del proyecto con el equipo de finanzas y contabilidad para aprobar cada partida prevista."),
+                new(20, 30, "El equipo de finanzas ajusta el presupuesto anual del proyecto y confirma las partidas previstas para el nuevo periodo."),
+                new(30, 40, "Finanzas valida el presupuesto anual completo del proyecto con contabilidad y deja las cifras definitivas del periodo."),
+                new(40, 50, "Ahora revisamos el inventario del almacén y contamos todas las cajas guardadas en los estantes principales."),
+                new(50, 60, "El inventario del almacén exige registrar cada diferencia encontrada en los estantes y en las cajas contadas."),
+                new(60, 70, "Cada diferencia del inventario se anota en la planilla de control y la planilla queda firmada por el responsable."),
+                new(70, 80, "La planilla de control del almacén conserva las firmas y las observaciones finales del inventario completo.")
+            ]
+        };
+        var method = typeof(LlamaLocalAnalyzer).GetMethod("PrepareBlocks", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var glossary = new Dictionary<string, string> { ["planilla"] = "planilla corregida" };
+        var blocks = (List<List<TranscriptSegment>>)method.Invoke(null, [transcript, 6000, glossary])!;
+        Assert.True(blocks.Count >= 2);
+        Assert.True(blocks.SelectMany(b => b).Count(s => s.Text.StartsWith("Revisamos el presupuesto", StringComparison.OrdinalIgnoreCase)) == 1);
+        Assert.Contains(blocks.SelectMany(b => b), s => s.Text.Contains("planilla corregida", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(blocks[0], s => s.Text.Contains("presupuesto", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(blocks[^1], s => s.Text.Contains("inventario", StringComparison.OrdinalIgnoreCase));
+        var lengthy = new TranscriptDocument
+        {
+            DurationSeconds = 100,
+            Segments = [new(0, 100, string.Join(" ", Enumerable.Range(0, 200).Select(i => $"palabra{i}")))]
+        };
+        var split = (List<List<TranscriptSegment>>)method.Invoke(null, [lengthy, 160, new Dictionary<string, string>()])!;
+        Assert.True(split.Count > 1);
+        Assert.All(split, b => Assert.True(b.Sum(s => s.Text.Length) <= 160));
+    }
+
+    [Fact]
+    public void Diagram_builder_uses_all_actions_lanes_decisions_and_limits_titles()
+    {
+        var transcript = new TranscriptDocument { DurationSeconds = 100 };
+        var actions = new List<LlamaLocalAnalyzer.AccionBloque>
+        {
+            new() { Titulo = "Acción cuatro", Detalle = "Detalle cuatro", Inicio = 40, Fin = 50, Actor = "Cuarto" },
+            new() { Titulo = "Acción uno", Detalle = "Detalle uno", Inicio = 5, Fin = 10, Actor = "Primero" },
+            new() { Titulo = "Acción tres", Detalle = "Detalle tres", Inicio = 30, Fin = 40, Actor = "Tercero" },
+            new() { Titulo = "Acción dos", Detalle = "Detalle dos", Inicio = 15, Fin = 20, Actor = "Segundo" }
+        };
+        var shortened = actions.OrderBy(a => a.Inicio).Select((a, i) => new LlamaLocalAnalyzer.TitleShortenItem
+        {
+            TituloCorto = i == 1 ? "Un título bastante más largo que treinta caracteres" : $"Paso {i + 1}",
+            EsDecision = i == 1
+        }).ToList();
+        var method = typeof(LlamaLocalAnalyzer).GetMethod("BuildProcessFromActions", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var process = (ProcesoDocumento)method.Invoke(null, [actions, shortened, transcript])!;
+        Assert.True(process.EsProceso);
+        Assert.Equal(4, process.Carriles.Count);
+        Assert.Equal(4, process.Pasos.Count);
+        Assert.Equal(["Primero", "Segundo", "Tercero", "Cuarto"], process.Pasos.Select(p => process.Carriles[p.Carril].Nombre).ToArray());
+        Assert.Equal(["P1", "P2", "P3", "P4"], process.Pasos.Select(p => p.Id).ToArray());
+        Assert.Equal("decision", process.Pasos[1].Tipo);
+        Assert.All(process.Pasos, p => Assert.True(p.Titulo.Length <= 30));
+        Assert.Equal(3, process.Flechas.Count);
+        Assert.All(process.Flechas, f => Assert.Equal("flujo", f.Tipo));
+    }
+
+    [Fact]
+    public void Snake_case_model_contracts_deserialize_into_summary_and_titles()
+    {
+        var jsonOptions = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        var final = System.Text.Json.JsonSerializer.Deserialize<LlamaLocalAnalyzer.FinalParagraph>(
+            "{\"resumen_final\":\"Resumen final válido para el documento.\"}", jsonOptions)!;
+        Assert.StartsWith("Resumen final", final.ResumenFinal);
+        var titles = System.Text.Json.JsonSerializer.Deserialize<LlamaLocalAnalyzer.TitleShortenResult>(
+            "{\"titulos\":[{\"titulo_corto\":\"Corta\",\"es_decision\":true}]}", jsonOptions)!;
+        Assert.Equal("Corta", titles.Titulos[0].TituloCorto);
+        Assert.True(titles.Titulos[0].EsDecision);
+    }
+
+    [Fact]
+    public void Split_block_divides_segments_and_single_text_in_halves()
+    {
+        var method = typeof(LlamaLocalAnalyzer).GetMethod("SplitBlock", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var many = new List<TranscriptSegment> { new(0, 5, "uno"), new(5, 10, "dos"), new(10, 15, "tres"), new(15, 20, "cuatro") };
+        var halves = (List<List<TranscriptSegment>>)method.Invoke(null, [many])!;
+        Assert.Equal(2, halves.Count);
+        Assert.Equal(2, halves[0].Count);
+        Assert.Equal(2, halves[1].Count);
+        var single = new List<TranscriptSegment> { new(0, 10, new string('a', 100)) };
+        var textHalves = (List<List<TranscriptSegment>>)method.Invoke(null, [single])!;
+        Assert.Equal(2, textHalves.Count);
+        Assert.All(textHalves, h => Assert.Single(h));
     }
 }
 

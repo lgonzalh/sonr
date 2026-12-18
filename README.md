@@ -5,10 +5,9 @@ Aplicación portable para Windows x64 que transcribe reuniones localmente y reda
 ## Uso
 
 1. Ejecute `aplicacion_exe\sonr.exe`. No requiere instalación ni conexión.
-2. Agregue videos o audios. El perfil único es **Máxima fidelidad (modelo de transcripción local)**.
-   Antes, descargue externamente un modelo de lenguaje `.gguf` con plantilla de instrucciones, pulse **Elegir carpeta…** y espere a que **Validación del modelo escogido** llegue al 100 %.
-3. **Marcas de tiempo** está desactivado por defecto y decide si TXT y los hitos del DOCX muestran horas.
-4. **Diagrama de proceso** está desactivado por defecto. Actívelo solo cuando la reunión explique un procedimiento.
+2. Agregue videos o audios. El perfil único es **Máxima fidelidad (modelo de transcripción local)**. Pulse **Iniciar** para transcribir; no necesita un modelo de lenguaje validado y se genera `transcripcion.txt` automáticamente. **Marcas de tiempo** está desactivado por defecto y decide si el TXT y los hitos del DOCX muestran horas.
+3. Para el resumen, descargue externamente un modelo de lenguaje `.gguf` con plantilla de instrucciones, pulse **Elegir carpeta…** y espere a que **Validación del modelo escogido** llegue al 100 %. Seleccione un video **Transcrito** o **Listo** y pulse **Generar resumen y diagrama**.
+4. **Diagrama de proceso** está desactivado por defecto. Si se marca junto al botón anterior, el flujo B parte de `segmentos.jsonl`, resume la reunión por bloques y genera también el HTML; si no, genera solo el DOCX.
 5. Al terminar, pulse **Abrir carpeta**. El acceso **ⓘ Acerca de** está en la barra de estado.
 
 La cola pertenece únicamente a la sesión actual: al cerrar Sonr se eliminan los puntos de control temporales y el siguiente inicio muestra la lista vacía. Los entregables terminados permanecen en sus carpetas. CPU y RAM se obtienen del árbol real de procesos; no hay controles manuales de CPU o suspensión.
@@ -27,7 +26,7 @@ No se guardan en esa carpeta archivos de análisis, hashes, revisión, bitácora
 
 `aplicacion_exe` contiene exclusivamente `sonr.exe`. El ejecutable incorpora .NET, FFmpeg, Python, el motor de transcripción local, `llama-server.exe`, pero no incluye modelos de lenguaje. Los GGUF se descargan externamente, nunca desde Sonr, y pueden residir en cualquier carpeta local. Si el ejecutable se copia solo a otra ubicación, la primera ejecución prepara sus componentes y después permite escoger la carpeta de modelos.
 
-La validación del modelo es obligatoria antes de habilitar Iniciar. Comprueba el GGUF, carga el modelo, genera un resumen y un diagrama de prueba, valida su contenido y construye TXT, DOCX y HTML temporales. La barra muestra el porcentaje exacto por hitos: 5, 10, 30, 5, 30, 10, 5 y 5 por ciento. El certificado queda ligado al archivo, `llama-server.exe` y los esquemas vigentes.
+La validación del modelo es necesaria para habilitar **Generar resumen y diagrama** y tiene un límite de 60 s. Comprueba el GGUF, lo carga con `llama-server.exe`, genera un resumen y un diagrama de prueba, valida su contenido y construye TXT, DOCX y HTML temporales. La barra muestra el porcentaje exacto por hitos: 5, 10, 30, 5, 30, 10, 5 y 5 por ciento. El certificado queda ligado al archivo, `llama-server.exe` y los esquemas vigentes.
 
 ## Modelos GGUF recomendados
 
