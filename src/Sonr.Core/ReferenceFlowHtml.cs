@@ -37,15 +37,14 @@ public static class ReferenceFlowHtml
         var boxes = new List<object>();
         var phase = 1;
         var ordered = procedimiento.Nodos.OrderBy(n => n.Inicio).ThenBy(n => n.Id).ToList();
-        var lastRow = 132;
+        var firstRow = 84 + 25 + 62 / 2 + 24; // table.y + table.headerH + boxHeight/2 + 24
+        var lastRow = firstRow;
         foreach (var nodo in ordered)
         {
             var laneIndex = laneIndexByName.TryGetValue(nodo.Carril, out var idx) ? idx : 0;
             var row = lastRow;
             lastRow = row + 90;
-            var lines = new List<string> { Short(nodo.Titulo, 32) };
-            if (!string.IsNullOrWhiteSpace(nodo.Resumen))
-                lines.Add(Short(nodo.Resumen, 38));
+            var lines = TitleLines(nodo.Titulo, 26);
             var box = new Dictionary<string, object?>
             {
                 ["id"] = nodo.Id,
@@ -81,7 +80,7 @@ public static class ReferenceFlowHtml
             title = "Flujo de proceso · " + (string.IsNullOrWhiteSpace(procedimiento.Nodos.FirstOrDefault()?.Titulo) ? "Procedimiento" : procedimiento.Nodos.First().Titulo),
             subtitle = "Fuente: transcripción local · Clic en un paso para leer el resumen y las acciones agrupadas",
             pngName = "flujo-proceso.png",
-            table = new { x = 36, y = 84, w = Math.Max(1100, lanes.Count * 410), headerH = 25, bottom = lastRow + 125 },
+            table = new { x = 36, y = 84, w = Math.Max(1100, lanes.Count * 410), headerH = 25, bottom = lastRow + 62 / 2 + 24 },
             boxWidth = 224,
             boxHeight = 62,
             lanes,
@@ -97,10 +96,26 @@ public static class ReferenceFlowHtml
         return template;
     }
 
-    private static string Short(string text, int max)
+    private static List<string> TitleLines(string title, int maxChars)
     {
-        text = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        return text.Length <= max ? text : text[..(max - 1)].TrimEnd() + "…";
+        var lines = new List<string>();
+        var words = title.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var current = "";
+        foreach (var word in words)
+        {
+            var candidate = current.Length == 0 ? word : current + " " + word;
+            if (candidate.Length <= maxChars)
+                current = candidate;
+            else
+            {
+                if (current.Length > 0) lines.Add(current);
+                current = word;
+                if (lines.Count >= 2) break;
+            }
+        }
+        if (current.Length > 0 && lines.Count < 2) lines.Add(current);
+        if (lines.Count == 0) lines.Add(title.Length <= maxChars ? title : title[..maxChars]);
+        return lines;
     }
     private static string E(string text) => System.Net.WebUtility.HtmlEncode(text);
 }
