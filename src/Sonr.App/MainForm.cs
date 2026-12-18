@@ -171,7 +171,7 @@ public sealed class MainForm : Form
         _ramStatus = new ToolStripStatusLabel("RAM: calculando") { AutoSize = false, Width = TextRenderer.MeasureText("RAM: 88.8 GB · hijos 88.8 GB", Font).Width + S(16) };
         _cpuStatus = new ToolStripStatusLabel("CPU: calculando") { AutoSize = false, Width = TextRenderer.MeasureText("CPU: 100 %", Font).Width + S(16) };
         _messageStatus = new ToolStripStatusLabel("") { Spring = true, TextAlign = ContentAlignment.MiddleRight };
-        _aboutStatus = new ToolStripStatusLabel("ⓘ Acerca de") { IsLink = true, LinkBehavior = LinkBehavior.HoverUnderline, ToolTipText = "Acerca de Sonr", Alignment = ToolStripItemAlignment.Right };
+        _aboutStatus = new ToolStripStatusLabel("ⓘ Acerca de") { AutoSize = true, IsLink = true, LinkBehavior = LinkBehavior.HoverUnderline, ToolTipText = "Acerca de Sonr", Alignment = ToolStripItemAlignment.Right, Margin = new Padding(0, 0, 8, 0) };
         _aboutStatus.Click += (_, _) => ShowAbout(!_about.Visible);
         status.Items.Add(_ramStatus);
         status.Items.Add(new ToolStripSeparator());
@@ -449,22 +449,23 @@ public sealed class MainForm : Form
         _cancel = ProcessButton("Cancelar", flowAWidth, (_, _) => CancelWork());
         _timestamps = new CheckBox
         {
-            Text = "Marcas de tiempo", AutoSize = false, Font = Font, Checked = false,
-            Size = new Size(TextRenderer.MeasureText("Marcas de tiempo", Font).Width + S(30), _buttonHeight),
+            Text = "Marcas de tiempo", AutoSize = true, Font = Font, Checked = false,
             Margin = Padding.Empty
         };
         var flowAButtonsWidth = flowAWidth * 3 + S(6) * 2 + S(12) + _timestamps.Width;
 
-        _generateSummary = ProcessButton("Generar resumen y diagrama", ButtonWidth("Generar resumen y diagrama"), async (_, _) => await GenerateSummaryAndDiagramAsync());
+        _generateSummary = ProcessButton("Generar resumen", TextRenderer.MeasureText("Generar resumen", Font).Width + S(28), async (_, _) => await GenerateSummaryAndDiagramAsync());
         _diagram = new CheckBox
         {
-            Text = "Diagrama de proceso", AutoSize = false, Font = Font, Checked = false,
-            Size = new Size(TextRenderer.MeasureText("Diagrama de proceso", Font).Width + S(30), _buttonHeight),
+            Text = "Diagrama de proceso", AutoSize = true, Font = Font, Checked = false,
             Margin = Padding.Empty
         };
         var flowBButtonsWidth = _generateSummary.Width + S(12) + _diagram.Width;
 
-        var leftWidth = Math.Max(flowAButtonsWidth, flowBButtonsWidth) + S(10);
+        var flowButtonsWidth = Math.Max(flowAButtonsWidth, flowBButtonsWidth);
+        // La columna izquierda debe ser lo bastante ancha para que boton y casilla quepan en la misma linea,
+        // incluyendo el relleno del GroupBox. Si alguna vez no cabe, el FlowLayoutPanel deja la casilla debajo.
+        var leftWidth = flowButtonsWidth + 2 * _groupPadX + S(10);
         _processLeftWidth = leftWidth;
 
         _microLabel = TitleLabel("Subtarea actual: —");
@@ -526,7 +527,7 @@ public sealed class MainForm : Form
 
         var flowBButtons = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = true,
             AutoScroll = false, Margin = Padding.Empty, Padding = Padding.Empty
         };
         _generateSummary.Margin = new Padding(0, 0, S(12), 0);
