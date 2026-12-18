@@ -9,7 +9,6 @@ internal sealed class AboutPanel : Panel
     private const float SectionSize = 11F;
     private const int PortraitSize = 104;
     private const int SocialWidth = 178;
-    private const int SocialHeight = 32;
     private const int SocialIconSize = 24;
     private readonly AboutInfo _info = AboutInfo.Create();
     private readonly Action<string> _open;
@@ -175,7 +174,7 @@ internal sealed class AboutPanel : Panel
         {
             Text = text, Image = icon, ImageAlign = ContentAlignment.MiddleLeft,
             TextAlign = ContentAlignment.MiddleLeft, TextImageRelation = TextImageRelation.ImageBeforeText,
-            AutoSize = false, Size = new Size(S(SocialWidth), S(SocialHeight)), UseVisualStyleBackColor = true,
+            AutoSize = false, Size = new Size(S(SocialWidth), S(MainForm.BtnH)), UseVisualStyleBackColor = true,
             AccessibleName = text, Margin = new Padding(0, S(3), 0, S(3)),
             Padding = new Padding(S(4), 0, 0, 0)
         };
