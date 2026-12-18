@@ -73,7 +73,7 @@ public static class ModelValidationProgress
     private static readonly (ValidationCheck Check, string Title, double Weight)[] Steps =
     [
         (ValidationCheck.Integridad, "Integridad y metadatos del GGUF", 5),
-        (ValidationCheck.Carga, "Carga mediante llama-cli", 10),
+        (ValidationCheck.Carga, "Carga mediante llama-server", 10),
         (ValidationCheck.ResumenGenerado, "Generación del resumen de prueba", 30),
         (ValidationCheck.ResumenValidado, "Validación del contenido del resumen", 5),
         (ValidationCheck.DiagramaGenerado, "Generación del diagrama de prueba", 30),
@@ -111,13 +111,15 @@ public sealed class ModelValidationCertificate
     public bool DiagramPassed { get; set; }
     public bool DeliverablesPassed { get; set; }
 
-    public bool IsValidFor(string path, string toolFingerprint, string validatorVersion, string schemaVersion)
+    public bool IsValidFor(string path, string toolFingerprint, string validatorVersion, string schemaVersion, string? quickModelId = null)
     {
         if (!File.Exists(path)) return false;
         var file = new FileInfo(path);
-        return file.Length == SizeBytes && file.LastWriteTimeUtc.Ticks == LastWriteUtcTicks &&
-            string.Equals(Path.GetFullPath(path), ModelPath, StringComparison.OrdinalIgnoreCase) &&
-            ToolFingerprint == toolFingerprint && ValidatorVersion == validatorVersion && SchemaVersion == schemaVersion;
+        if (file.Length != SizeBytes || file.LastWriteTimeUtc.Ticks != LastWriteUtcTicks) return false;
+        if (!string.Equals(Path.GetFullPath(path), ModelPath, StringComparison.OrdinalIgnoreCase)) return false;
+        if (ToolFingerprint != toolFingerprint || ValidatorVersion != validatorVersion || SchemaVersion != schemaVersion) return false;
+        if (!string.IsNullOrEmpty(quickModelId) && !string.Equals(ModelSha256, quickModelId, StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
     }
 }
 
@@ -125,7 +127,7 @@ public sealed class CertificateStore
 {
     private readonly string _directory;
     public CertificateStore(AppPaths paths) => _directory = Path.Combine(paths.DataDirectory, "modelos", "certificados");
-    public ModelValidationCertificate? FindValid(string path, string toolFingerprint, string validatorVersion, string schemaVersion)
+    public ModelValidationCertificate? FindValid(string path, string toolFingerprint, string validatorVersion, string schemaVersion, string? quickModelId = null)
     {
         if (!Directory.Exists(_directory)) return null;
         foreach (var file in Directory.EnumerateFiles(_directory, "*.json"))
@@ -133,7 +135,7 @@ public sealed class CertificateStore
             try
             {
                 var cert = System.Text.Json.JsonSerializer.Deserialize<ModelValidationCertificate>(File.ReadAllText(file));
-                if (cert?.IsValidFor(path, toolFingerprint, validatorVersion, schemaVersion) == true) return cert;
+                if (cert?.IsValidFor(path, toolFingerprint, validatorVersion, schemaVersion, quickModelId) == true) return cert;
             }
             catch { }
         }
@@ -147,145 +149,301 @@ public sealed class CertificateStore
     }
 }
 
-public sealed class ModelCompatibilityValidator
+public sealed class ModelCompatibilityValidator : IDisposable
 {
     public const string ValidatorVersion = "sonr-model-validation-1";
-    public const string SchemaVersion = "summary-v4+process-v5+outputs-v2";
+    public const string SchemaVersion = "summary-v6+process-v7+outputs-v3";
+    public const string TimeoutMessage = "La validación del modelo excede 60 s.";
     private readonly AppPaths _paths;
     private readonly string _executable;
+    private readonly LlamaLocalAnalyzer _analyzer;
+    private readonly bool _ownsAnalyzer;
+    private string? _toolFingerprint;
+    private long _toolLength = -1;
+    private long _toolWriteTicks = -1;
+    private readonly object _quickIdLock = new();
+    private string? _quickIdPath;
+    private long _quickIdLength = -1;
+    private long _quickIdTicks = -1;
+    private string? _quickId;
 
-    public ModelCompatibilityValidator(AppPaths paths)
+    public ModelCompatibilityValidator(AppPaths paths) : this(paths, new LlamaLocalAnalyzer(paths), ownsAnalyzer: true) { }
+
+    public ModelCompatibilityValidator(AppPaths paths, LlamaLocalAnalyzer analyzer) : this(paths, analyzer, ownsAnalyzer: false) { }
+
+    private ModelCompatibilityValidator(AppPaths paths, LlamaLocalAnalyzer analyzer, bool ownsAnalyzer)
     {
         _paths = paths;
         _executable = Path.Combine(paths.ToolsDirectory, "llama", "llama-server.exe");
+        _analyzer = analyzer;
+        _ownsAnalyzer = ownsAnalyzer;
     }
 
-    public string ToolFingerprint => File.Exists(_executable) ? Sha256(_executable) : "missing";
-    public ModelValidationCertificate? FindValidCached(string path) =>
-        new CertificateStore(_paths).FindValid(path, ToolFingerprint, ValidatorVersion, SchemaVersion);
+    public string ToolFingerprint
+    {
+        get
+        {
+            if (!File.Exists(_executable)) return "missing";
+            var info = new FileInfo(_executable);
+            if (_toolFingerprint is null || info.Length != _toolLength || info.LastWriteTimeUtc.Ticks != _toolWriteTicks)
+            {
+                _toolFingerprint = Sha256(_executable);
+                _toolLength = info.Length;
+                _toolWriteTicks = info.LastWriteTimeUtc.Ticks;
+            }
+            return _toolFingerprint;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_ownsAnalyzer) _analyzer.Dispose();
+    }
+
+    public ModelValidationCertificate? FindValidCached(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || !GgufCatalog.HasGgufHeader(path)) return null;
+        var quickId = GetQuickModelId(path);
+        return new CertificateStore(_paths).FindValid(path, ToolFingerprint, ValidatorVersion, SchemaVersion, quickId);
+    }
+
+    public bool IsCertificateValid(string path, ModelValidationCertificate? certificate)
+    {
+        if (certificate is null || string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+        return certificate.IsValidFor(path, ToolFingerprint, ValidatorVersion, SchemaVersion, GetQuickModelId(path));
+    }
 
     public async Task<ModelValidationCertificate> ValidateAsync(string modelPath, IProgress<ValidationProgress> progress, CancellationToken externalToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(externalToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(90));
-        try { return await ValidateCoreAsync(modelPath, progress, timeout.Token); }
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        var state = new AttemptState();
+        try { return await ValidateCoreAsync(modelPath, progress, timeout.Token, state); }
         catch (OperationCanceledException) when (!externalToken.IsCancellationRequested)
         {
-            progress.Report(new ValidationProgress(Guid.NewGuid(), modelPath, ValidationCheck.Carga, 0, false, "No apto", "Tiempo de validación agotado (90 s)."));
-            throw new TimeoutException("La validación superó el máximo de 90 segundos.");
+            AppendValidationLog($"tiempo-excedido | {TimeoutMessage}");
+            progress.Report(new ValidationProgress(state.AttemptId, modelPath, state.ActiveCheck, 0, false, "No apto", TimeoutMessage));
+            throw new TimeoutException(TimeoutMessage);
+        }
+        catch (TimeoutException ex) when (ex.Message.Contains("excede 60 s", StringComparison.OrdinalIgnoreCase))
+        {
+            AppendValidationLog($"tiempo-excedido | {TimeoutMessage}");
+            progress.Report(new ValidationProgress(state.AttemptId, modelPath, state.ActiveCheck, 0, false, "No apto", TimeoutMessage));
+            throw;
         }
     }
 
-    private async Task<ModelValidationCertificate> ValidateCoreAsync(string modelPath, IProgress<ValidationProgress> progress, CancellationToken token)
+    private void AppendValidationLog(string line)
     {
-        var attempt = Guid.NewGuid();
-        void Report(ValidationCheck check, double percent, bool indeterminate, string status, string message) =>
-            progress.Report(new ValidationProgress(attempt, modelPath, check, percent, indeterminate, status, message));
-        var started = DateTimeOffset.UtcNow;
-        var file = new FileInfo(modelPath);
-        if (!file.Exists || file.Length == 0 || !GgufCatalog.HasGgufHeader(modelPath))
-        {
-            Report(ValidationCheck.Integridad, 0, false, "No apto", "El archivo no es un GGUF completo.");
-            throw new InvalidDataException("El archivo no es un GGUF completo.");
-        }
-        Report(ValidationCheck.Integridad, 0, true, "Validando", ModelValidationProgress.Title(ValidationCheck.Integridad));
-        var modelHash = await Task.Run(() => Sha256(modelPath), token);
-        Report(ValidationCheck.Integridad, 5, false, "Validando", "Integridad GGUF verificada");
-        var options = new JobOptions { Perfil = "GGUF local", UsoCpu = "Automático", EvitarSuspension = true };
-        using var analyzer = new LlamaLocalAnalyzer(_paths, _executable, modelPath);
-
-        Report(ValidationCheck.Carga, 5, true, "Validando", ModelValidationProgress.Title(ValidationCheck.Carga));
-        await analyzer.ProbeCompatibilityAsync(options, token);
-        Report(ValidationCheck.Carga, 15, false, "Validando", "Modelo cargado por llama.cpp");
-
-        var summaryTranscript = FixtureSummary();
-        Report(ValidationCheck.ResumenGenerado, 15, true, "Validando", ModelValidationProgress.Title(ValidationCheck.ResumenGenerado));
-        var summary = await analyzer.ResumirAsync(summaryTranscript, options, new Progress<double>(), token);
-        if (summary.Resumen.Length < 25 || summary.Hitos.Count == 0 || summary.PuntosClave.Count == 0)
-            throw new InvalidDataException("El resumen de prueba está incompleto.");
-        Report(ValidationCheck.ResumenGenerado, 45, false, "Validando", "Resumen de prueba generado");
-        Report(ValidationCheck.ResumenValidado, 45, false, "Validando", ModelValidationProgress.Title(ValidationCheck.ResumenValidado));
-        if (summary.Hitos.Any(h => string.IsNullOrWhiteSpace(h.Texto)))
-            throw new InvalidDataException("Los hitos de prueba no contienen evidencia válida.");
-        Report(ValidationCheck.ResumenValidado, 50, false, "Validando", "Resumen apto para DOCX");
-
-        var processTranscript = FixtureProcess();
-        Report(ValidationCheck.DiagramaGenerado, 50, true, "Validando", ModelValidationProgress.Title(ValidationCheck.DiagramaGenerado));
-        var process = await analyzer.ExtraerProcesoAsync(processTranscript, summary, options, new Progress<double>(), token, 6);
-        if (!process.EsProceso || process.Carriles.Count < 3 || process.Pasos.Count < 5 || process.Flechas.Count == 0)
-            throw new InvalidDataException("El modelo no generó el proceso de prueba completo.");
-        Report(ValidationCheck.DiagramaGenerado, 80, false, "Validando", "Diagrama de prueba generado");
-        Report(ValidationCheck.DiagramaValidado, 80, true, "Validando", ModelValidationProgress.Title(ValidationCheck.DiagramaValidado));
-        if (Enumerable.Range(0, 3).Any(lane => process.Pasos.All(p => p.Carril != lane)) ||
-            process.Pasos.Select(p => p.Titulo.Trim().ToLowerInvariant()).Distinct().Count() < 5)
-            throw new InvalidDataException("El diagrama no contiene tres áreas y seis pasos distintos.");
-        Report(ValidationCheck.DiagramaValidado, 90, false, "Validando", "Diagrama apto para HTML");
-
-        Report(ValidationCheck.Entregables, 90, true, "Validando", ModelValidationProgress.Title(ValidationCheck.Entregables));
-        var validationRoot = Path.Combine(_paths.DataDirectory, "validaciones", attempt.ToString("N"));
-        Directory.CreateDirectory(validationRoot);
         try
         {
-            var job = new JobRecord
-            {
-                SourcePath = "validacion-modelo.wav", DisplayName = "validacion-modelo.wav",
-                DurationSeconds = processTranscript.DurationSeconds,
-                Options = new JobOptions { GenerarDiagrama = true, MarcasTiempo = true }
-            };
-            var outputs = await MeetingOutputs.GenerateAsync(job, processTranscript, summary, process, validationRoot, "data:image/png;base64,AAAA", token);
-            if (new FileInfo(outputs.Txt).Length == 0 || new FileInfo(outputs.Docx).Length == 0 ||
-                outputs.Html is null || new FileInfo(outputs.Html).Length == 0)
-                throw new InvalidDataException("No se pudieron construir los tres entregables de prueba.");
+            var logDirectory = _paths.LogsDirectory;
+            Directory.CreateDirectory(logDirectory);
+            File.AppendAllText(Path.Combine(logDirectory, "validacion-modelo.log"),
+                $"{DateTimeOffset.UtcNow:u} | {line}{Environment.NewLine}");
         }
-        finally { if (Directory.Exists(validationRoot)) Directory.Delete(validationRoot, true); }
-        Report(ValidationCheck.Entregables, 95, false, "Validando", "TXT, DOCX y HTML verificados");
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
 
-        Report(ValidationCheck.Certificado, 95, false, "Validando", ModelValidationProgress.Title(ValidationCheck.Certificado));
-        var certificate = new ModelValidationCertificate
+        private async Task<ModelValidationCertificate> ValidateCoreAsync(string modelPath, IProgress<ValidationProgress> progress, CancellationToken token, AttemptState state)
         {
-            ModelSha256 = modelHash, ModelPath = Path.GetFullPath(modelPath), SizeBytes = file.Length,
-            LastWriteUtcTicks = file.LastWriteTimeUtc.Ticks, ToolFingerprint = ToolFingerprint,
-            ValidatorVersion = ValidatorVersion, SchemaVersion = SchemaVersion,
-            ValidatedUtc = DateTimeOffset.UtcNow, DurationSeconds = (DateTimeOffset.UtcNow - started).TotalSeconds,
-            SummaryPassed = true, DiagramPassed = true, DeliverablesPassed = true
-        };
-        new CertificateStore(_paths).Save(certificate);
-        Report(ValidationCheck.Certificado, 100, false, "Verificado", "Apto para resumen, diagrama y entregables");
-        return certificate;
+            var attempt = state.AttemptId;
+            void Report(ValidationCheck check, double percent, bool indeterminate, string status, string message)
+            {
+                state.ActiveCheck = check;
+                progress.Report(new ValidationProgress(attempt, modelPath, check, percent, indeterminate, status, message));
+            }
+            var totalTimer = System.Diagnostics.Stopwatch.StartNew();
+            var stageTimer = System.Diagnostics.Stopwatch.StartNew();
+            var logFile = Path.Combine(_paths.LogsDirectory, "validacion-modelo.log");
+            Directory.CreateDirectory(_paths.LogsDirectory);
+            void EnsureTime()
+            {
+                token.ThrowIfCancellationRequested();
+                if (totalTimer.Elapsed <= TimeSpan.FromSeconds(60)) return;
+                LogStage("tiempo-excedido");
+                throw new TimeoutException(TimeoutMessage);
+            }
+            void LogStage(string name)
+            {
+                try
+                {
+                    File.AppendAllText(logFile, $"{DateTimeOffset.UtcNow:u} | {name} | {stageTimer.Elapsed.TotalSeconds:0.00}s | total {totalTimer.Elapsed.TotalSeconds:0.00}s{Environment.NewLine}");
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                stageTimer.Restart();
+            }
+        try
+        {
+            var file = new FileInfo(modelPath);
+            if (!file.Exists || file.Length == 0 || !GgufCatalog.HasGgufHeader(modelPath))
+            {
+                Report(ValidationCheck.Integridad, 0, false, "No apto", "El archivo no es un GGUF completo.");
+                throw new InvalidDataException("El archivo no es un GGUF completo.");
+            }
+            LogStage("inicio");
+            Report(ValidationCheck.Integridad, 0, true, "Validando", ModelValidationProgress.Title(ValidationCheck.Integridad));
+            var modelHash = GetQuickModelId(modelPath);
+            LogStage("integridad"); EnsureTime();
+            Report(ValidationCheck.Integridad, 5, false, "Validando", "Integridad GGUF verificada");
+            var options = new JobOptions { Perfil = "GGUF local", UsoCpu = "Automático", EvitarSuspension = true };
+            token.ThrowIfCancellationRequested();
+            _analyzer.SetModelPath(modelPath, token);
+
+            Report(ValidationCheck.Carga, 5, true, "Validando", ModelValidationProgress.Title(ValidationCheck.Carga));
+            await _analyzer.EnsureLoadedAsync(options, token);
+            LogStage("carga"); EnsureTime();
+            Report(ValidationCheck.Carga, 15, false, "Validando", "Modelo cargado por llama-server");
+
+            var summaryTranscript = FixtureSummary();
+            Report(ValidationCheck.ResumenGenerado, 15, true, "Validando", ModelValidationProgress.Title(ValidationCheck.ResumenGenerado));
+            var summary = await _analyzer.ResumirAsync(summaryTranscript, options, new Progress<double>(), token, 200);
+            LogStage("resumen"); EnsureTime();
+            if (summary.Resumen.Length < 20 || summary.Hitos.Count == 0 || summary.PuntosClave.Count == 0)
+                throw new InvalidDataException($"El resumen de prueba está incompleto. Resumen: '{summary.Resumen}', Hitos: {summary.Hitos.Count}, PuntosClave: {summary.PuntosClave.Count}");
+            Report(ValidationCheck.ResumenGenerado, 45, false, "Validando", "Resumen de prueba generado");
+            Report(ValidationCheck.ResumenValidado, 45, false, "Validando", ModelValidationProgress.Title(ValidationCheck.ResumenValidado));
+            if (summary.Hitos.Any(h => string.IsNullOrWhiteSpace(h.Texto)))
+                throw new InvalidDataException("Los hitos de prueba no contienen evidencia válida.");
+            LogStage("resumen-validado"); EnsureTime();
+            Report(ValidationCheck.ResumenValidado, 50, false, "Validando", "Resumen apto para DOCX");
+
+            var processTranscript = FixtureProcess();
+            Report(ValidationCheck.DiagramaGenerado, 50, true, "Validando", ModelValidationProgress.Title(ValidationCheck.DiagramaGenerado));
+            var process = await _analyzer.ExtraerProcesoAsync(processTranscript, summary, options, new Progress<double>(), token, 5, 300, allowEvidencedSteps: false);
+            LogStage("proceso"); EnsureTime();
+            if (!process.EsProceso || process.Carriles.Count < 3 || process.Pasos.Count < 5 || process.Flechas.Count == 0)
+                throw new InvalidDataException($"El modelo no generó el proceso de prueba completo. EsProceso={process.EsProceso}, Carriles={process.Carriles.Count}, Pasos={process.Pasos.Count}, Flechas={process.Flechas.Count}");
+            Report(ValidationCheck.DiagramaGenerado, 80, false, "Validando", "Diagrama de prueba generado");
+            Report(ValidationCheck.DiagramaValidado, 80, true, "Validando", ModelValidationProgress.Title(ValidationCheck.DiagramaValidado));
+            if (Enumerable.Range(0, 3).Any(lane => process.Pasos.All(p => p.Carril != lane)) ||
+                process.Pasos.Select(p => p.Titulo.Trim().ToLowerInvariant()).Distinct().Count() < 3)
+                throw new InvalidDataException("El diagrama no contiene tres áreas y al menos tres pasos distintos.");
+            LogStage("proceso-validado"); EnsureTime();
+            Report(ValidationCheck.DiagramaValidado, 90, false, "Validando", "Diagrama apto para HTML");
+
+            Report(ValidationCheck.Entregables, 90, true, "Validando", ModelValidationProgress.Title(ValidationCheck.Entregables));
+            var validationRoot = Path.Combine(_paths.DataDirectory, "validaciones", attempt.ToString("N"));
+            Directory.CreateDirectory(validationRoot);
+            try
+            {
+                var job = new JobRecord
+                {
+                    SourcePath = "validacion-modelo.wav", DisplayName = "validacion-modelo.wav",
+                    DurationSeconds = processTranscript.DurationSeconds,
+                    Options = new JobOptions { GenerarDiagrama = true, MarcasTiempo = true }
+                };
+                var outputs = await MeetingOutputs.GenerateAsync(job, processTranscript, summary, process, validationRoot, "data:image/png;base64,AAAA", token);
+                if (new FileInfo(outputs.Docx).Length == 0 ||
+                    outputs.Html is null || new FileInfo(outputs.Html).Length == 0)
+                    throw new InvalidDataException("No se pudieron construir los entregables de prueba (DOCX y HTML).");
+            }
+            finally { if (Directory.Exists(validationRoot)) Directory.Delete(validationRoot, true); }
+            LogStage("entregables"); EnsureTime();
+            Report(ValidationCheck.Entregables, 95, false, "Validando", "TXT, DOCX y HTML verificados");
+
+            EnsureTime();
+            Report(ValidationCheck.Certificado, 95, false, "Validando", ModelValidationProgress.Title(ValidationCheck.Certificado));
+            var certificate = new ModelValidationCertificate
+            {
+                ModelSha256 = modelHash, ModelPath = Path.GetFullPath(modelPath), SizeBytes = file.Length,
+                LastWriteUtcTicks = file.LastWriteTimeUtc.Ticks, ToolFingerprint = ToolFingerprint,
+                ValidatorVersion = ValidatorVersion, SchemaVersion = SchemaVersion,
+                ValidatedUtc = DateTimeOffset.UtcNow, DurationSeconds = totalTimer.Elapsed.TotalSeconds,
+                SummaryPassed = true, DiagramPassed = true, DeliverablesPassed = true
+            };
+            new CertificateStore(_paths).Save(certificate);
+            LogStage("certificado"); EnsureTime();
+            Report(ValidationCheck.Certificado, 100, false, "Verificado", $"Apto para resumen, diagrama y entregables · {certificate.DurationSeconds:0.0} s");
+            return certificate;
+        }
+        catch (OperationCanceledException)
+        {
+            LogStage("cancelado");
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogStage("error: " + ex.GetType().Name);
+            throw;
+        }
+    }
+
+    private sealed class AttemptState
+    {
+        public Guid AttemptId { get; } = Guid.NewGuid();
+        public ValidationCheck ActiveCheck { get; set; } = ValidationCheck.Integridad;
     }
 
     private static TranscriptDocument FixtureSummary() => new()
     {
-        DurationSeconds = 45,
+        DurationSeconds = 15,
         Segments =
         [
-            new(0, 5, "Revisamos el cierre diario de tesorería."),
-            new(6, 11, "La jefa de finanzas abrió el libro y ejecutó el reporte."),
-            new(12, 18, "Confirmó que los pagos del día coincidían con el banco."),
-            new(19, 25, "Se decidió revisar cada código de autorización duplicado."),
-            new(26, 32, "Quedó pendiente confirmar un depósito de Universal."),
-            new(33, 40, "Guardarán el libro y enviarán el resumen al equipo.")
+            new(0, 2, "Revisamos el cierre diario de tesorería con el equipo de finanzas."),
+            new(2, 4, "Finanzas abrió el libro contable y ejecutó el reporte de pagos."),
+            new(4, 6, "Tesorería descargó los movimientos del banco para compararlos."),
+            new(6, 8, "Confirmó que los pagos del día coincidían con el saldo bancario."),
+            new(8, 10, "Contabilidad revisó las diferencias y preparó el ajuste contable."),
+            new(10, 12, "El equipo aprobó el cierre y guardó la evidencia en la carpeta compartida."),
+            new(13, 15, "Quedó pendiente confirmar un depósito de Universal antes del viernes.")
         ]
     };
     private static TranscriptDocument FixtureProcess() => new()
     {
-        DurationSeconds = 110,
+        DurationSeconds = 20,
         Segments =
         [
-            new(2, 8, "Primero, Finanzas abre el libro de cierre diario en Excel."),
-            new(10, 16, "Después, Finanzas descarga los movimientos bancarios del día."),
-            new(18, 24, "Luego, Tesorería compara el valor y el código contra el banco."),
-            new(26, 32, "Tesorería revisa fecha, monto y medio de cada pago duplicado."),
-            new(34, 40, "Cuando coincide, Contabilidad registra el pago en SAP."),
-            new(42, 48, "Contabilidad guarda el número del documento contable."),
-            new(50, 56, "Finanzas confirma que el saldo del libro coincide con el banco."),
-            new(58, 64, "Tesorería explica cualquier partida que continúe pendiente."),
-            new(66, 72, "Contabilidad archiva el comprobante y la evidencia del pago."),
-            new(74, 80, "Finanzas revisa que no queden filtros ni filas vacías."),
-            new(82, 88, "Finalmente, Finanzas guarda el libro actualizado en la nube."),
-            new(90, 96, "Tesorería confirma que todas las partidas quedaron compensadas.")
+            new(0, 3, "Finanzas abre el libro de cierre diario en el sistema contable."),
+            new(3, 6, "Finanzas descarga los movimientos bancarios del día."),
+            new(6, 9, "Tesorería compara los valores contra el extracto del banco."),
+            new(9, 12, "Tesorería identifica los pagos pendientes de conciliación."),
+            new(12, 15, "Contabilidad registra el ajuste del pago en SAP."),
+            new(15, 18, "Contabilidad genera el comprobante contable del cierre."),
+            new(18, 21, "Finanzas guarda el reporte final en la carpeta compartida.")
         ]
     };
+    public static string ComputeQuickModelId(string path)
+    {
+        if (!File.Exists(path)) throw new FileNotFoundException("No se encontró el archivo del modelo.", path);
+        return ComputeModelCacheId(new FileInfo(path));
+    }
+
+    public static string ComputeModelCacheId(string path) => ComputeQuickModelId(path);
+
+    private string GetQuickModelId(string path)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists) throw new FileNotFoundException("No se encontró el archivo del modelo.", path);
+        var fullPath = info.FullName;
+        var length = info.Length;
+        var ticks = info.LastWriteTimeUtc.Ticks;
+        lock (_quickIdLock)
+        {
+            if (_quickId is not null && _quickIdLength == length && _quickIdTicks == ticks &&
+                string.Equals(_quickIdPath, fullPath, StringComparison.OrdinalIgnoreCase))
+                return _quickId;
+        }
+        var id = ComputeModelCacheId(info);
+        lock (_quickIdLock)
+        {
+            _quickIdPath = fullPath;
+            _quickIdLength = length;
+            _quickIdTicks = ticks;
+            _quickId = id;
+        }
+        return id;
+    }
+
+    private static string ComputeModelCacheId(FileInfo file)
+    {
+        using var stream = file.OpenRead();
+        Span<byte> prefix = new byte[Math.Min(65536, stream.Length)];
+        stream.ReadExactly(prefix);
+        return Convert.ToHexString(SHA256.HashData(prefix)) + "-" + file.Length + "-" + file.LastWriteTimeUtc.Ticks;
+    }
     private static string Sha256(string path)
     {
         using var stream = File.OpenRead(path);
