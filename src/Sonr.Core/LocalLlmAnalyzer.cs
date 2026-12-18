@@ -529,8 +529,7 @@ public sealed class LlamaLocalAnalyzer : IAnalizadorLocal, IDisposable
             return allObjects.OrderByDescending(o => o.Length).First();
         }
         
-        throw new InvalidDataException("El motor local no devolvió un objeto JSON válido. " +
-            (output.Length > 500 ? "Inicio: " + output[..220] + " … Final: " + output[^220..] : "Salida: " + output));
+        throw new InvalidDataException("El motor local no devolvió un objeto JSON válido.");
     }
 
     private async Task<HttpClient> EnsureServerAsync(JobOptions options, CancellationToken token)
@@ -554,7 +553,7 @@ public sealed class LlamaLocalAnalyzer : IAnalizadorLocal, IDisposable
             };
             foreach (var arg in new[]
             {
-                "-m", _modelPath, "-c", "8192", "-t", Environment.ProcessorCount.ToString(),
+                "-m", _modelPath, "-c", "8192", "-t", ProgressCalculator.AutomaticThreads(Environment.ProcessorCount).ToString(),
                 "--host", "127.0.0.1", "--port", _port.ToString(), "--no-webui", "--parallel", "1"
             }) start.ArgumentList.Add(arg);
             _server = Process.Start(start) ?? throw new InvalidOperationException("No se pudo iniciar llama-server.");

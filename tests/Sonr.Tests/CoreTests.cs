@@ -153,6 +153,8 @@ public sealed class CoreTests
         Assert.Contains(microTasks, m => m.Title == "Generando resumen");
         Assert.Contains(microTasks, m => m.Title == "Documentos verificados" && m.Percent == 100);
         Assert.True(microTasks.Zip(microTasks.Skip(1)).All(pair => pair.First.Sequence < pair.Second.Sequence));
+        Assert.DoesNotContain(microTasks, m => m.Title.Contains("whisper", StringComparison.OrdinalIgnoreCase) ||
+            m.Title.Contains("large-v3", StringComparison.OrdinalIgnoreCase) || m.Title.Contains("turbo", StringComparison.OrdinalIgnoreCase));
         Assert.Contains("Resumen de prueba", (await store.LoadTranscriptAsync(job.Id))!.Segments[0].Text + " Resumen de prueba");
         // Flow A generates TXT, Flow B generates DOCX - both in same folder = 2 files
         Assert.Equal(1, Directory.GetFiles(job.OutputDirectory!).Length);
@@ -375,12 +377,16 @@ public sealed class CoreTests
                 Assert.All(Descendants(about).OfType<ScrollableControl>(), c => Assert.False(c.AutoScroll));
                 var aboutButtons = Descendants(about).OfType<Button>().ToList();
                 Assert.Equal(["WhatsApp", "Correo", "GitHub", "LinkedIn", "Volver"], aboutButtons.Select(b => b.Text).ToArray());
-                Assert.All(aboutButtons.Take(4), b => Assert.False(b.AutoSize));
+                var aboutScale = about.DeviceDpi / 96f;
+                var btnH = (int)typeof(MainForm).GetField("BtnH", BindingFlags.Static | BindingFlags.NonPublic)!.GetRawConstantValue()!;
+                Assert.All(aboutButtons, b => Assert.False(b.AutoSize));
+                Assert.All(aboutButtons, b => Assert.Equal((int)Math.Round(btnH * aboutScale), b.Height));
+                Assert.Contains(Descendants(about).OfType<Label>(), l => l.Text == "Lo que hace");
                 var footer = (TableLayoutPanel)about.Controls[0];
                 Assert.Equal(2, footer.ColumnCount);
                 Assert.Equal(SizeType.Percent, footer.ColumnStyles[0].SizeType);
                 Assert.Equal(SizeType.Absolute, footer.ColumnStyles[1].SizeType);
-                var footerScale = about.DeviceDpi / 96f;
+                var footerScale = aboutScale;
                 Assert.Equal((int)Math.Round(230 * footerScale), footer.ColumnStyles[1].Width);
                 Assert.Equal((int)Math.Round(24 * footerScale), footer.Padding.Left);
                 Assert.Equal(footer.Padding.Left, footer.Padding.Right);
@@ -685,12 +691,34 @@ public sealed class CoreTests
             .Concat(Descendants(form).OfType<GroupBox>().Select(g => g.Text))
             .Concat(Descendants(form).OfType<ToolStripStatusLabel>().Select(s => s.Text))
             .Concat(Descendants(form).OfType<ToolStripStatusLabel>().Select(s => s.ToolTipText))
+            .Select(t => t ?? "")
             .Where(t => !string.IsNullOrWhiteSpace(t))
             .ToArray();
+
+        var about = AboutInfo.Create();
+        allText = allText.Concat(new[]
+        {
+            about.Title, about.Version, about.Author, about.Description, about.Focus,
+            about.WhatIDo, about.TechStack, about.Copyright, about.WhatsApp, about.Email, about.GitHub, about.LinkedIn
+        }.Select(t => t ?? "")).ToArray();
 
         Assert.DoesNotContain(allText, t => t.Contains("whisper", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(allText, t => t.Contains("large-v3", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(allText, t => t.Contains("turbo", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Error_labels_are_short_and_never_expose_raw_json_fragments()
+    {
+        var active = new JobRecord
+        {
+            SourcePath = "error.mp4", DisplayName = "error.mp4", DurationSeconds = 10,
+            Status = JobStatus.Error, Error = "El motor local no devolvió un objeto JSON válido. Inicio: {\"resumen\":\"texto muy largo..."
+        };
+        var label = typeof(MainForm).GetMethod("ResultLabel", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [active]) as string;
+        Assert.NotNull(label);
+        Assert.True(label!.Length <= 90);
+        Assert.DoesNotContain("Inicio: {", label);
     }
 }
 

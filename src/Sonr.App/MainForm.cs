@@ -449,22 +449,23 @@ public sealed class MainForm : Form
         _cancel = ProcessButton("Cancelar", flowAWidth, (_, _) => CancelWork());
         _timestamps = new CheckBox
         {
-            Text = "Marcas de tiempo", AutoSize = true, Font = Font, Checked = false,
-            Margin = new Padding(0, 0, S(14), 0)
+            Text = "Marcas de tiempo", AutoSize = false, Font = Font, Checked = false,
+            Size = new Size(TextRenderer.MeasureText("Marcas de tiempo", Font).Width + S(30), _buttonHeight),
+            Margin = Padding.Empty
         };
-        var flowAButtonsWidth = flowAWidth * 3 + S(6) * 2;
-        var flowACheckWidth = _timestamps.PreferredSize.Width + S(14);
+        var flowAButtonsWidth = flowAWidth * 3 + S(6) * 2 + S(12) + _timestamps.Width;
 
-        _generateSummary = ProcessButton("Generar resumen y diagrama", flowAWidth, async (_, _) => await GenerateSummaryAndDiagramAsync());
+        _generateSummary = ProcessButton("Generar resumen y diagrama", ButtonWidth("Generar resumen y diagrama"), async (_, _) => await GenerateSummaryAndDiagramAsync());
         _diagram = new CheckBox
         {
-            Text = "Diagrama de proceso", AutoSize = true, Font = Font, Checked = false,
-            Margin = new Padding(0, 0, S(14), 0)
+            Text = "Diagrama de proceso", AutoSize = false, Font = Font, Checked = false,
+            Size = new Size(TextRenderer.MeasureText("Diagrama de proceso", Font).Width + S(30), _buttonHeight),
+            Margin = Padding.Empty
         };
-        var flowBButtonsWidth = _generateSummary.Width;
-        var flowBCheckWidth = _diagram.PreferredSize.Width + S(14);
+        var flowBButtonsWidth = _generateSummary.Width + S(12) + _diagram.Width;
 
-        var leftWidth = Math.Max(Math.Max(flowAButtonsWidth, flowACheckWidth), Math.Max(flowBButtonsWidth, flowBCheckWidth)) + S(10);
+        var leftWidth = Math.Max(flowAButtonsWidth, flowBButtonsWidth) + S(10);
+        _processLeftWidth = leftWidth;
 
         _microLabel = TitleLabel("Subtarea actual: —");
         _microBar = new GreenProgressBar();
@@ -509,26 +510,18 @@ public sealed class MainForm : Form
         };
         _start.Margin = new Padding(0, 0, S(6), 0);
         _pause.Margin = new Padding(0, 0, S(6), 0);
-        _cancel.Margin = Padding.Empty;
-        flowAButtons.Controls.AddRange([_start, _pause, _cancel]);
-        var flowAChecks = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
-            AutoScroll = false, Margin = new Padding(0, S(8), 0, 0), Padding = Padding.Empty
-        };
-        flowAChecks.Controls.Add(_timestamps);
+        _cancel.Margin = new Padding(0, 0, S(12), 0);
+        flowAButtons.Controls.AddRange([_start, _pause, _cancel, _timestamps]);
 
         var flowA = new GroupBox
         {
             Text = "A. Transcripción", Dock = DockStyle.Fill, Font = Font,
             Padding = new Padding(_groupPadX, _groupPadY, _groupPadX, _groupPadY), Margin = Padding.Empty
         };
-        var flowAHost = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
+        var flowAHost = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 1, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
         flowAHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         flowAHost.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight));
-        flowAHost.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight + S(8)));
         flowAHost.Controls.Add(flowAButtons, 0, 0);
-        flowAHost.Controls.Add(flowAChecks, 0, 1);
         flowA.Controls.Add(flowAHost);
 
         var flowBButtons = new FlowLayoutPanel
@@ -536,29 +529,22 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
             AutoScroll = false, Margin = Padding.Empty, Padding = Padding.Empty
         };
-        flowBButtons.Controls.Add(_generateSummary);
-        var flowBChecks = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
-            AutoScroll = false, Margin = new Padding(0, S(8), 0, 0), Padding = Padding.Empty
-        };
-        flowBChecks.Controls.Add(_diagram);
+        _generateSummary.Margin = new Padding(0, 0, S(12), 0);
+        flowBButtons.Controls.AddRange([_generateSummary, _diagram]);
 
         var flowB = new GroupBox
         {
             Text = "B. Resumen y diagrama", Dock = DockStyle.Fill, Font = Font,
             Padding = new Padding(_groupPadX, _groupPadY, _groupPadX, _groupPadY), Margin = Padding.Empty
         };
-        var flowBHost = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
+        var flowBHost = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 1, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
         flowBHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         flowBHost.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight));
-        flowBHost.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight + S(8)));
         flowBHost.Controls.Add(flowBButtons, 0, 0);
-        flowBHost.Controls.Add(flowBChecks, 0, 1);
         flowB.Controls.Add(flowBHost);
 
-        var flowAHeight = GroupOverhead(flowA) + _buttonHeight + (_buttonHeight + S(8));
-        var flowBHeight = GroupOverhead(flowB) + _buttonHeight + (_buttonHeight + S(8));
+        var flowAHeight = GroupOverhead(flowA) + _buttonHeight;
+        var flowBHeight = GroupOverhead(flowB) + _buttonHeight;
 
         var left = new TableLayoutPanel
         {
@@ -599,7 +585,7 @@ public sealed class MainForm : Form
         bar.Height = _barHeight;
         bar.Width = S(400);
         bar.Dock = DockStyle.None;
-        bar.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+        bar.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
         bar.Margin = new Padding(0, Math.Max(0, (_barRowHeight - _barHeight) / 2), 0, 0);
         percent.AutoSize = true;
         percent.Font = Font;
@@ -672,7 +658,7 @@ public sealed class MainForm : Form
         _messageStatus.Text = "Leyendo archivos…";
         foreach (var path in paths.Where(File.Exists))
         {
-            if (!Supported(path)) { _messageStatus.Text = "Formato no admitido: " + Path.GetFileName(path); continue; }
+            if (!Supported(path)) { ShowError("Formato no admitido: " + Path.GetFileName(path)); continue; }
             try
             {
                 var info = await _extractor.ProbeAsync(path, CancellationToken.None);
@@ -681,7 +667,12 @@ public sealed class MainForm : Form
                 _jobs.Add(job);
                 await _store.SaveJobAsync(job);
             }
-            catch (Exception ex) { _messageStatus.Text = $"{Path.GetFileName(path)}: {ex.Message}"; }
+            catch (Exception ex)
+            {
+                var full = $"{Path.GetFileName(path)}: {ex.Message}";
+                await _store.AppendLogAsync(Guid.Empty, full, CancellationToken.None);
+                ShowError(full);
+            }
         }
         RefreshJobs();
         _messageStatus.Text = "Archivos agregados";
@@ -877,12 +868,25 @@ public sealed class MainForm : Form
         _validationTooltip.SetToolTip(_validationCurrent, fullMessage ?? text);
     }
 
-    private static string ShortValidationMessage(string message)
+    private static string ShortValidationMessage(string message) =>
+        ShortMessage(message, "No se pudo validar el archivo.");
+
+    private static string ShortMessage(string? message, string fallback = "Error desconocido.")
     {
-        var clean = string.Join(" ", message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-        if (clean.Length <= 90) return string.IsNullOrWhiteSpace(clean) ? "No se pudo validar el archivo." : clean;
+        var clean = string.Join(" ", (message ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        var rawStart = clean.IndexOf("Inicio:", StringComparison.Ordinal);
+        if (rawStart > 0) clean = clean[..rawStart].TrimEnd(' ', '.', ':', '·');
+        if (string.IsNullOrWhiteSpace(clean)) return fallback;
+        if (clean.Length <= 90) return clean;
         var first = clean.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? clean;
         return first.Length <= 87 ? first + "…" : first[..87].TrimEnd() + "…";
+    }
+
+    private void ShowError(string message, string? fullMessage = null)
+    {
+        var full = string.IsNullOrWhiteSpace(message) ? "Error desconocido." : message.Trim();
+        _messageStatus.Text = ShortMessage(full);
+        _messageStatus.ToolTipText = string.IsNullOrWhiteSpace(fullMessage) ? full : fullMessage;
     }
 
     private void ApplyVerified(string path, ModelValidationCertificate certificate)
@@ -1067,7 +1071,7 @@ public sealed class MainForm : Form
             }
             catch (Exception ex)
             {
-                _messageStatus.Text = "Error: " + ex.Message;
+                ShowError("Error: " + ex.Message);
                 break;
             }
             _started.Remove(job.Id);
@@ -1108,7 +1112,7 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            _messageStatus.Text = "Error: " + ex.Message;
+            ShowError("Error: " + ex.Message);
         }
         _started.Remove(job.Id);
         RefreshJobs();
@@ -1230,27 +1234,29 @@ public sealed class MainForm : Form
         var ready = selected is { Status: JobStatus.Listo };
         _openFolder.Enabled = !running && ready;
         _resultStatus.Text = ResultLabel(selected);
+        _resultStatus.Tag = selected is { Status: JobStatus.Error } ? selected.Error : null;
+        _validationTooltip.SetToolTip(_resultStatus, selected is { Status: JobStatus.Error } && !string.IsNullOrWhiteSpace(selected.Error) ? selected.Error : _resultStatus.Text);
     }
 
     private static string ResultLabel(JobRecord? selected) =>
         selected is null ? "Seleccione un video" :
-        selected.Status == JobStatus.Error ? selected.Error ?? "Error" :
+        selected.Status == JobStatus.Error ? ShortMessage(selected.Error, "Error") :
         selected.Status == JobStatus.Transcrito ? "Transcrito" :
         selected.Status == JobStatus.Listo ? "Listo" : "";
 
     private void OpenOutput(string file)
     {
         var job = SelectedJob;
-        if (job?.OutputDirectory is null || !Directory.Exists(job.OutputDirectory)) { _messageStatus.Text = "La carpeta de resultados no existe"; return; }
+        if (job?.OutputDirectory is null || !Directory.Exists(job.OutputDirectory)) { ShowError("La carpeta de resultados no existe"); return; }
         var target = string.IsNullOrEmpty(file) ? job.OutputDirectory : Path.Combine(job.OutputDirectory, file);
-        if (!File.Exists(target) && !Directory.Exists(target)) { _messageStatus.Text = "No se encontró " + file; return; }
+        if (!File.Exists(target) && !Directory.Exists(target)) { ShowError("No se encontró " + file); return; }
         OpenExternal(target);
     }
 
     private void OpenExternal(string target)
     {
         try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
-        catch (Exception ex) { _messageStatus.Text = "No se pudo abrir: " + ex.Message; }
+        catch (Exception ex) { ShowError("No se pudo abrir: " + ex.Message); }
     }
 
     private void UpdateMetrics()

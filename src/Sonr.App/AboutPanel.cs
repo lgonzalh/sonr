@@ -64,7 +64,7 @@ internal sealed class AboutPanel : Panel
         content.Add(heading);
         content.Add(Paragraph(_info.Description));
         content.Add(Paragraph(_info.Focus));
-        content.Add(Section("Lo que hago"));
+        content.Add(Section("Lo que hace"));
         content.Add(Paragraph(_info.WhatIDo));
         content.Add(Section("Pila tecnológica"));
         content.Add(Paragraph(_info.TechStack));
