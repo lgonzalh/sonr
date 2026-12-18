@@ -1,3 +1,7 @@
+using System.IO;
+using System.Text;
+using System.Text.Json;
+
 namespace Sonr.Core;
 
 public sealed class MeetingProcessor
@@ -15,14 +19,14 @@ public sealed class MeetingProcessor
         _paths = paths; _store = store; _media = media; _engine = engine; _analizador = analizador;
     }
 
-    public async Task ProcessAsync(JobRecord job, string outputRoot, string faviconDataUri, CancellationToken token)
+    public async Task TranscribeAsync(JobRecord job, string outputRoot, CancellationToken token)
     {
         job.Status = JobStatus.Procesando;
         job.Error = null;
         await _store.SaveJobAsync(job, CancellationToken.None);
         try
         {
-            await _store.AppendLogAsync(job.Id, "Proceso iniciado", CancellationToken.None);
+            await _store.AppendLogAsync(job.Id, "Proceso de transcripción iniciado", CancellationToken.None);
             await _store.AppendLogAsync(job.Id,
                 $"Política automática: {ProgressCalculator.AutomaticThreads(Environment.ProcessorCount)} hilos de inferencia; suspensión bloqueada solo durante el trabajo activo.",
                 CancellationToken.None);
@@ -62,7 +66,7 @@ public sealed class MeetingProcessor
             Report(job, ServedFraction(transcript.Segments, media.DurationSeconds), token);
             if (job.CompletedSegment != int.MaxValue)
             {
-                EmitMicro(job, "whisper-load", "Cargando Whisper", null, true);
+                EmitMicro(job, "asr-load", "Cargando modelo de transcripción", null, true);
                 await _engine.TranscribeAsync(wav, media.DurationSeconds, job.CompletedSegment, job.Options, update =>
                 {
                     if (update.Segment is { } segment)
@@ -74,15 +78,58 @@ public sealed class MeetingProcessor
                     }
                     if (update.NextChunk is { } nextChunk) job.CompletedSegment = Math.Max(job.CompletedSegment, nextChunk);
                     var currentFraction = Math.Max(ServedFraction(transcript.Segments, media.DurationSeconds), media.DurationSeconds <= 0 ? 0 : update.AudioSecondsProcessed / media.DurationSeconds);
-                    EmitMicro(job, "whisper-process", "Procesando transcripción", currentFraction <= 0 ? null : currentFraction * 100, currentFraction <= 0);
+                    EmitMicro(job, "asr-process", "Procesando transcripción", currentFraction <= 0 ? null : currentFraction * 100, currentFraction <= 0);
                     Report(job, currentFraction, token);
                 }, token);
-                await _store.SaveTranscriptAsync(job.Id, transcript, token);
-                job.CompletedSegment = int.MaxValue;
+            await _store.SaveTranscriptAsync(job.Id, transcript, token);
+            await SaveSegmentosJsonlAsync(job.Id, transcript, token);
+            job.CompletedSegment = int.MaxValue;
             }
-            EmitMicro(job, "whisper-ready", "Transcripción completada", 100, false);
+            EmitMicro(job, "asr-ready", "Transcripción completada", 100, false);
             Report(job, 1, token);
 
+            job.Stage = ProcessingStage.Documentos;
+            EmitMicro(job, "documents-write", "Escribiendo transcripción", null, true);
+            Report(job, 0, token);
+            var txtPath = await MeetingOutputs.GenerateTxtAsync(job, transcript, outputRoot, token);
+            job.OutputDirectory = Path.GetDirectoryName(txtPath)!;
+            EmitMicro(job, "documents-verified", "Transcripción verificada", 100, false);
+            Report(job, 1, token);
+            job.Status = JobStatus.Transcrito;
+            await _store.SaveJobAsync(job, token);
+            await _store.AppendLogAsync(job.Id, "Transcripción generada", token);
+        }
+        catch (OperationCanceledException)
+        {
+            EmitMicro(job, "cancelled", "Cancelado", null, false);
+            job.Status = JobStatus.Cancelado;
+            await _store.SaveJobAsync(job, CancellationToken.None);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            EmitMicro(job, "error", "Error en la subtarea: " + Short(ex.Message), null, false);
+            job.Status = JobStatus.Error;
+            job.Error = ex.Message;
+            await _store.SaveJobAsync(job, CancellationToken.None);
+            await _store.AppendLogAsync(job.Id, "Error: " + ex.Message, CancellationToken.None);
+            throw;
+        }
+    }
+
+    public async Task AnalyzeAsync(JobRecord job, CancellationToken token)
+    {
+        if (job.Status != JobStatus.Transcrito && job.Status != JobStatus.Listo)
+            throw new InvalidOperationException("El video debe estar transcrito antes de generar resumen y diagrama.");
+
+        job.Status = JobStatus.Procesando;
+        job.Error = null;
+        await _store.SaveJobAsync(job, CancellationToken.None);
+        try
+        {
+            await _store.AppendLogAsync(job.Id, "Generación de resumen y diagrama iniciada", CancellationToken.None);
+            var transcript = await LoadTranscriptOrSegmentosAsync(job.Id, token) ?? throw new InvalidDataException("No hay transcripción disponible.");
+            
             job.Stage = ProcessingStage.Resumen;
             EmitMicro(job, "summary-generate", "Generando resumen", null, true);
             Report(job, 0, token);
@@ -110,16 +157,16 @@ public sealed class MeetingProcessor
             }
 
             job.Stage = ProcessingStage.Documentos;
-            EmitMicro(job, "documents-write", "Escribiendo TXT, DOCX y HTML", null, true);
+            EmitMicro(job, "documents-write", "Escribiendo resumen y diagrama", null, true);
             Report(job, 0, token);
-            var root = string.IsNullOrWhiteSpace(job.OutputDirectory) ? outputRoot : job.OutputDirectory;
-            var outputs = await MeetingOutputs.GenerateAsync(job, transcript, resumen, proceso, root, faviconDataUri, token);
-            job.OutputDirectory = outputs.Directory;
+            // Use the existing output directory created by TranscribeAsync
+            var outputs = await MeetingOutputs.GenerateAsync(job, transcript, resumen, proceso, job.OutputDirectory!, "data:image/png;base64,AAAA", token);
+            // job.OutputDirectory already points to the correct folder, no need to update
             EmitMicro(job, "documents-verified", "Documentos verificados", 100, false);
             Report(job, 1, token);
             job.Status = JobStatus.Listo;
             await _store.SaveJobAsync(job, token);
-            await _store.AppendLogAsync(job.Id, "Entregables generados", token);
+            await _store.AppendLogAsync(job.Id, "Resumen y diagrama generados", token);
         }
         catch (OperationCanceledException)
         {
@@ -139,12 +186,22 @@ public sealed class MeetingProcessor
         }
     }
 
+    public async Task ProcessAsync(JobRecord job, string outputRoot, string faviconDataUri, CancellationToken token)
+    {
+        await TranscribeAsync(job, outputRoot, token);
+        if (job.Status == JobStatus.Transcrito)
+        {
+            await AnalyzeAsync(job, token);
+        }
+    }
+
     private void Report(JobRecord job, double fraction, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         fraction = Math.Clamp(fraction, 0, 1);
         job.StageProgress = fraction;
-        job.ProgressPercent = ProgressCalculator.VideoPercent(job.Stage, fraction, job.Options.GenerarDiagrama);
+        var isFlowA = job.Stage <= ProcessingStage.Transcripcion;
+        job.ProgressPercent = ProgressCalculator.VideoPercent(job.Stage, fraction, job.Options.GenerarDiagrama, isFlowA);
         ProgressChanged?.Invoke(this, new ProgressSnapshot(job.Stage, fraction * 100, job.ProgressPercent, job.ProgressPercent, TimeSpan.Zero, TimeSpan.Zero));
     }
     private void EmitMicro(JobRecord job, string id, string title, double? percent, bool indeterminate)
@@ -157,6 +214,49 @@ public sealed class MeetingProcessor
     private static string Short(string text) => text.Length <= 70 ? text : text[..67] + "…";
     private static double ServedFraction(IEnumerable<TranscriptSegment> segments, double duration) =>
         duration <= 0 ? 0 : Math.Clamp(segments.Select(s => s.EndSeconds).DefaultIfEmpty(0).Max() / duration, 0, 1);
+
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    private async Task SaveSegmentosJsonlAsync(Guid jobId, TranscriptDocument transcript, CancellationToken token)
+    {
+        var jobDir = _paths.JobDirectory(jobId);
+        Directory.CreateDirectory(jobDir);
+        var path = Path.Combine(jobDir, "segmentos.jsonl");
+        using var writer = new StreamWriter(path, false, new UTF8Encoding(false));
+        foreach (var segment in transcript.Segments.OrderBy(s => s.StartSeconds))
+        {
+            token.ThrowIfCancellationRequested();
+            await writer.WriteLineAsync(JsonSerializer.Serialize(segment, JsonOptions));
+        }
+    }
+
+    private async Task<TranscriptDocument?> LoadTranscriptOrSegmentosAsync(Guid jobId, CancellationToken token)
+    {
+        var transcript = await _store.LoadTranscriptAsync(jobId, token);
+        if (transcript is not null) return transcript;
+
+        var segmentosPath = Path.Combine(_paths.JobDirectory(jobId), "segmentos.jsonl");
+        if (!File.Exists(segmentosPath)) return null;
+
+        var segments = new List<TranscriptSegment>();
+        foreach (var line in await File.ReadAllLinesAsync(segmentosPath, token))
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            try
+            {
+                var segment = JsonSerializer.Deserialize<TranscriptSegment>(line, JsonOptions);
+                if (segment is not null) segments.Add(segment);
+            }
+            catch { }
+        }
+
+        return new TranscriptDocument
+        {
+            SourceName = "segmentos.jsonl",
+            DurationSeconds = segments.LastOrDefault()?.EndSeconds ?? 0,
+            Segments = segments
+        };
+    }
 
     private sealed class ActionProgress(Action<double> report) : IProgress<double>
     {
