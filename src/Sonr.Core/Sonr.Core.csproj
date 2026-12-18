@@ -8,6 +8,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Templates\FlujoProceso.html" LogicalName="FlujoProceso.html" />
+    <Content Include="..\..\worker\transcribir.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="worker/transcribir.py" />
+    <Content Include="..\..\runtime\python\**\*.*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="runtime/python/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

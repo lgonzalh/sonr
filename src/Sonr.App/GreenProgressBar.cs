@@ -29,7 +29,7 @@ internal sealed class GreenProgressBar : Control
     public GreenProgressBar()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
-        Height = 22;
+        Height = 14;
         AccessibleRole = AccessibleRole.ProgressBar;
     }
 

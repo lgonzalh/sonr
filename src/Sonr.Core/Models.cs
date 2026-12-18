@@ -3,14 +3,14 @@ using System.Text.Json.Serialization;
 namespace Sonr.Core;
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
-public enum JobStatus { EnCola, Procesando, Pausado, Cancelado, Listo, Error }
+public enum JobStatus { EnCola, Procesando, Pausado, Cancelado, Transcrito, Listo, Error }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum ProcessingStage { Audio = 0, DeteccionVoz = 1, Transcripcion = 2, Resumen = 3, Diagrama = 4, Documentos = 5 }
 
 public sealed record JobOptions
 {
-    public string Perfil { get; init; } = "Máxima fidelidad (Whisper large-v3-turbo)";
+    public string Perfil { get; init; } = "Máxima fidelidad (modelo de transcripción local)";
     public string Idioma { get; init; } = "es";
     public string UsoCpu { get; init; } = "Normal";
     public bool MarcasTiempo { get; init; }

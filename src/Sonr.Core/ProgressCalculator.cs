@@ -2,19 +2,28 @@ namespace Sonr.Core;
 
 public static class ProgressCalculator
 {
-    private static readonly double[] WithDiagram = [4, 6, 52, 20, 12, 6];
-    private static readonly double[] WithoutDiagram = [4, 6, 64, 20, 0, 6];
+    private static readonly double[] FlowA = [5, 7, 88, 0, 0, 0];
+    private static readonly double[] FlowBWithDiagram = [0, 0, 0, 55, 35, 10];
+    private static readonly double[] FlowBWithoutDiagram = [0, 0, 0, 85, 0, 15];
 
-    public static int Weight(ProcessingStage stage, bool includeAnalysis)
+    public static int Weight(ProcessingStage stage, bool includeAnalysis, bool isFlowA)
     {
-        var weights = includeAnalysis ? WithDiagram : WithoutDiagram;
+        double[] weights;
+        if (isFlowA)
+            weights = FlowA;
+        else
+            weights = includeAnalysis ? FlowBWithDiagram : FlowBWithoutDiagram;
         return (int)Math.Round(weights[(int)stage]);
     }
 
-    public static double VideoPercent(ProcessingStage stage, double stageFraction, bool includeAnalysis)
+    public static double VideoPercent(ProcessingStage stage, double stageFraction, bool includeAnalysis, bool isFlowA)
     {
         stageFraction = Math.Clamp(stageFraction, 0, 1);
-        var weights = includeAnalysis ? WithDiagram : WithoutDiagram;
+        double[] weights;
+        if (isFlowA)
+            weights = FlowA;
+        else
+            weights = includeAnalysis ? FlowBWithDiagram : FlowBWithoutDiagram;
         var completed = 0d;
         for (var i = 0; i < (int)stage; i++) completed += weights[i];
         completed += weights[(int)stage] * stageFraction;

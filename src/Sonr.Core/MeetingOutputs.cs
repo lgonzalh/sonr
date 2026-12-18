@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace Sonr.Core;
 
-public sealed record Entregables(string Directory, string Txt, string Docx, string? Html);
+public sealed record Entregables(string Directory, string? Txt, string Docx, string? Html);
 
 public static class MeetingOutputs
 {
@@ -34,33 +34,43 @@ public static class MeetingOutputs
 
     public static async Task<Entregables> GenerateAsync(
         JobRecord job, TranscriptDocument transcript, ResumenTranscripcion resumen,
-        ProcesoDocumento? proceso, string outputRoot, String faviconDataUri, CancellationToken token)
+        ProcesoDocumento? proceso, string outputRoot, String faviconDataUri, CancellationToken token, bool useExistingFolder = false)
     {
         var root = string.IsNullOrWhiteSpace(outputRoot) ? throw new InvalidOperationException("Falta la carpeta de salida.") : outputRoot;
         Directory.CreateDirectory(root);
-        var name = SafeName(Path.GetFileNameWithoutExtension(job.DisplayName));
-        var final = Path.Combine(root, $"{name}-{job.Id.ToString("N")[..8]}-{DateTimeOffset.Now:yyyyMMdd-HHmmss}");
-        var staging = Path.Combine(root, $".{Path.GetFileName(final)}.generando");
-        if (Directory.Exists(staging)) Directory.Delete(staging, true);
-        Directory.CreateDirectory(staging);
+        // If useExistingFolder is true (called from processor flow), write directly to the provided folder.
+        // Otherwise, create a timestamped subdirectory to avoid collisions.
+        var useDirect = useExistingFolder;
+        var final = useDirect ? root : Path.Combine(root, $"{SafeName(Path.GetFileNameWithoutExtension(job.DisplayName))}-{job.Id.ToString("N")[..8]}-{DateTimeOffset.Now:yyyyMMdd-HHmmss}");
+        var staging = useDirect ? null : Path.Combine(root, $".{Path.GetFileName(final)}.generando");
+        if (!useDirect)
+        {
+            if (Directory.Exists(staging)) Directory.Delete(staging, true);
+            Directory.CreateDirectory(staging!);
+        }
+        var writeDir = useDirect ? final : staging!;
         try
         {
-            var txt = Path.Combine(staging, "transcripcion.txt");
-            var docx = Path.Combine(staging, "resumen_transcripcion.docx");
-            await File.WriteAllTextAsync(txt, RenderTxt(transcript, job.Options), new UTF8Encoding(true), token);
+            var docx = Path.Combine(writeDir, "resumen_transcripcion.docx");
             await File.WriteAllBytesAsync(docx, BuildDocx(job, resumen), token);
             string? html = null;
             if (job.Options.GenerarDiagrama && proceso is not null)
             {
-                html = Path.Combine(staging, "diagrama_proceso.html");
+                html = Path.Combine(writeDir, "diagrama_proceso.html");
                 await File.WriteAllTextAsync(html, BuildHtml(proceso, faviconDataUri), new UTF8Encoding(false), token);
             }
-            Directory.Move(staging, final);
-            return new(final, Path.Combine(final, "transcripcion.txt"), Path.Combine(final, "resumen_transcripcion.docx"), html is null ? null : Path.Combine(final, "diagrama_proceso.html"));
+            if (!useDirect)
+            {
+                if (Directory.Exists(final)) Directory.Delete(final, true);
+                Directory.Move(staging!, final);
+            }
+            var finalDir = useDirect ? root : final;
+            return new(finalDir, null, Path.Combine(finalDir, "resumen_transcripcion.docx"), 
+                job.Options.GenerarDiagrama && proceso is not null ? Path.Combine(finalDir, "diagrama_proceso.html") : null);
         }
         catch
         {
-            if (Directory.Exists(staging)) Directory.Delete(staging, true);
+            if (!useDirect && Directory.Exists(staging)) Directory.Delete(staging!, true);
             throw;
         }
     }
