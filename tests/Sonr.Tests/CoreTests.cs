@@ -3,6 +3,7 @@ using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Sonr.App;
 using Sonr.Core;
@@ -74,7 +75,7 @@ public sealed class CoreTests
         var job = NewJob(temp);
         var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), SampleProcedimiento(), temp.Path, "data:image/png;base64,AAAA", default);
         var files = Directory.GetFiles(result.Directory).Select(f => Path.GetFileName(f)!).Where(f => !f.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)).Order().ToArray();
-        Assert.Equal(["procedimiento.json", "resumen_transcripcion.docx"], files);
+        Assert.Equal(["resumen_transcripcion.docx"], files);
         Assert.Null(result.Html);
         using var archive = ZipFile.OpenRead(result.Docx);
         using var xml = archive.GetEntry("word/document.xml")!.Open();
@@ -99,7 +100,7 @@ public sealed class CoreTests
         job.Options = job.Options with { GenerarDiagrama = true };
         var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), SampleProcedimiento(), temp.Path, "data:image/png;base64,AAAA", default);
         var files = Directory.GetFiles(result.Directory).Select(f => Path.GetFileName(f)!).Where(f => !f.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)).Order().ToArray();
-        Assert.Equal(["diagrama_proceso.html", "procedimiento.json", "resumen_transcripcion.docx"], files);
+        Assert.Equal(["diagrama_proceso.html", "resumen_transcripcion.docx"], files);
         var html = await File.ReadAllTextAsync(result.Html!);
         Assert.Contains("createElementNS", html);
         Assert.Contains("Expandir carriles", html);
@@ -158,9 +159,11 @@ public sealed class CoreTests
         Assert.DoesNotContain(microTasks, m => m.Title.Contains("whisper", StringComparison.OrdinalIgnoreCase) ||
             m.Title.Contains("large-v3", StringComparison.OrdinalIgnoreCase) || m.Title.Contains("turbo", StringComparison.OrdinalIgnoreCase));
         Assert.Contains("Resumen de prueba", (await store.LoadTranscriptAsync(job.Id))!.Segments[0].Text + " Resumen de prueba");
-        // Flow A TXT + Flow B DOCX and procedimiento.json in the same folder = 3 files
+        // Flow A TXT + Flow B DOCX in the output folder; procedimiento.json vive solo en la carpeta interna del trabajo
         var files = Directory.GetFiles(job.OutputDirectory!).Select(f => Path.GetFileName(f)!).Order().ToArray();
-        Assert.Equal(["procedimiento.json", "resumen_transcripcion.docx", "transcripcion.txt"], files);
+        Assert.Equal(["resumen_transcripcion.docx", "transcripcion.txt"], files);
+        Assert.False(File.Exists(Path.Combine(job.OutputDirectory!, "procedimiento.json")));
+        Assert.True(File.Exists(Path.Combine(paths.JobDirectory(job.Id), "procedimiento.json")));
     }
 
     [Fact]
@@ -172,9 +175,11 @@ public sealed class CoreTests
         var analyzer = new FakeAnalyzer();
         var processor = new MeetingProcessor(paths, store, new FakeMedia(), new FakeEngine(), analyzer);
         await processor.ProcessAsync(job, Path.Combine(temp.Path, "salida"), "data:image/png;base64,AAAA", default);
-        // Flow A TXT + Flow B DOCX, procedimiento.json and HTML in the same folder = 4 files
+        // Flow A TXT + Flow B DOCX + HTML in the output folder; procedimiento.json vive solo en la carpeta interna del trabajo
         var files = Directory.GetFiles(job.OutputDirectory!).Select(f => Path.GetFileName(f)!).Order().ToArray();
-        Assert.Equal(["diagrama_proceso.html", "procedimiento.json", "resumen_transcripcion.docx", "transcripcion.txt"], files);
+        Assert.Equal(["diagrama_proceso.html", "resumen_transcripcion.docx", "transcripcion.txt"], files);
+        Assert.False(File.Exists(Path.Combine(job.OutputDirectory!, "procedimiento.json")));
+        Assert.True(File.Exists(Path.Combine(paths.JobDirectory(job.Id), "procedimiento.json")));
         Assert.True(analyzer.AskedForProcess);
     }
 
@@ -220,8 +225,9 @@ public sealed class CoreTests
         Assert.Equal(SampleTranscript().Segments.Count, analyzer.LastTranscript!.Segments.Count);
         Assert.True(File.Exists(Path.Combine(job.OutputDirectory!, "transcripcion.txt")));
         Assert.True(File.Exists(Path.Combine(job.OutputDirectory!, "resumen_transcripcion.docx")));
-        Assert.True(File.Exists(Path.Combine(job.OutputDirectory!, "procedimiento.json")));
+        Assert.False(File.Exists(Path.Combine(job.OutputDirectory!, "procedimiento.json")));
         Assert.False(File.Exists(Path.Combine(job.OutputDirectory!, "diagrama_proceso.html")));
+        Assert.True(File.Exists(Path.Combine(paths.JobDirectory(job.Id), "procedimiento.json")));
         Assert.False(analyzer.AskedForProcess);
     }
 
@@ -503,6 +509,39 @@ public sealed class CoreTests
                 foreach (var name in controlsToBlock.Where(n => n is not "_clear" and not "_remove"))
                     Assert.True(((Control)GetField(form, name)!).Enabled, name + " debe rehabilitarse");
                 Assert.True(((ComboBox)GetField(form, "_llmModels")!).Enabled);
+            }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start(); thread.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
+    public void MainForm_boton_b_y_casillas_sin_recortes()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var form = new MainForm();
+                float scale = form.DeviceDpi / 96f;
+                int S(int logical) => (int)Math.Round(logical * scale, MidpointRounding.AwayFromZero);
+                var btn = (Button)GetField(form, "_generateSummary")!;
+                Assert.Equal("Generar resumen", btn.Text);
+                Assert.Equal(TextRenderer.MeasureText("Generar resumen", form.Font).Width + S(28), btn.Width);
+                Assert.False(btn.AutoSize);
+                var timestamps = (CheckBox)GetField(form, "_timestamps")!;
+                var diagram = (CheckBox)GetField(form, "_diagram")!;
+                Assert.True(timestamps.AutoSize);
+                Assert.True(diagram.AutoSize);
+                Assert.Equal("Marcas de tiempo", timestamps.Text);
+                Assert.Equal("Diagrama de proceso", diagram.Text);
+                var about = (ToolStripStatusLabel)GetField(form, "_aboutStatus")!;
+                Assert.Equal("ⓘ Acerca de", about.Text);
+                Assert.True(about.AutoSize);
+                Assert.Equal(8, about.Margin.Right);
             }
             catch (Exception ex) { failure = ex; }
         });
@@ -1361,6 +1400,42 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void Diagram_caja_no_cubre_encabezado_y_lineas_solo_titulo()
+    {
+        var procedimiento = SampleProcedimiento();
+        procedimiento.Nodos.Add(new()
+        {
+            Id = "P3",
+            Titulo = "Una tarea con un titulo bastante largo que excede los veintiseis caracteres",
+            Resumen = "Detalle de respaldo largo.",
+            Carril = "Preparación",
+            Inicio = 20,
+            Fin = 25,
+            Pasos = []
+        });
+        var html = ReferenceFlowHtml.Build(procedimiento, "data:image/png;base64,AAAA");
+        var m = Regex.Match(html, @"var C = (\{.*?\});", RegexOptions.Singleline);
+        Assert.True(m.Success, "No se encontro el objeto C en el HTML.");
+        using var doc = JsonDocument.Parse(m.Groups[1].Value);
+        var root = doc.RootElement;
+        var table = root.GetProperty("table");
+        var headerBottom = table.GetProperty("y").GetDouble() + table.GetProperty("headerH").GetDouble();
+        var boxHeight = root.GetProperty("boxHeight").GetDouble();
+        var boxes = root.GetProperty("boxes").EnumerateArray().ToList();
+        Assert.NotEmpty(boxes);
+        var firstTop = boxes[0].GetProperty("row").GetDouble() - boxHeight / 2;
+        Assert.True(firstTop >= headerBottom + 10, "La primera caja queda por debajo del encabezado.");
+        foreach (var box in boxes)
+        {
+            var lines = box.GetProperty("lines").EnumerateArray().Select(l => l.GetString()!).ToList();
+            Assert.True(lines.Count <= 2, "Maximo 2 lineas por caja.");
+            Assert.False(lines.Any(l => l.Contains("\u2026")), "Ninguna linea de la caja lleva puntos suspensivos.");
+            Assert.True(box.TryGetProperty("detail", out var detail) && !string.IsNullOrWhiteSpace(detail.GetString()),
+                "El detalle vive en el popover, no se dibuja en la caja.");
+        }
+    }
+
+    [Fact]
     public async Task Docx_y_html_tienen_los_mismos_n_titulos_en_el_mismo_orden()
     {
         using var temp = new TempDirectory();
@@ -1454,9 +1529,9 @@ public sealed class CoreTests
         // Debe contener decisiones y pendientes como puntos clave
         Assert.Contains("Decisión de prueba", docxText);
         Assert.Contains("Pendiente de prueba", docxText);
-        // Debe existir el archivo procedimiento.json
-        Assert.True(File.Exists(Path.Combine(result.Directory, "procedimiento.json")));
-        var json = await File.ReadAllTextAsync(Path.Combine(result.Directory, "procedimiento.json"));
+        // procedimiento.json vive solo en la carpeta interna del trabajo, nunca en la carpeta de resultados
+        Assert.False(File.Exists(Path.Combine(result.Directory, "procedimiento.json")));
+        var json = JsonSerializer.Serialize(procedimiento, new JsonSerializerOptions { WriteIndented = true });
         var doc = JsonSerializer.Deserialize<ProcedimientoDocumento>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
         Assert.Equal(3, doc.Nodos.Count);
         Assert.Equal(nodos.Select(n => n.Titulo), doc.Nodos.Select(n => n.Titulo));
