@@ -160,6 +160,12 @@ public sealed class MeetingProcessor
             // El modelo único se construye SIEMPRE en el flujo B; el checkbox solo decide si se renderiza el HTML.
             procedimiento = await _analizador.ExtraerProcedimientoAsync(transcript, resumen, proceso ?? new ProcesoDocumento(), job.Options, new ActionProgress(x => Report(job, x, token)), token);
 
+            // Guardar procedimiento.json en la carpeta interna del trabajo (nunca en la carpeta de resultados).
+            var jobDir = _paths.JobDirectory(job.Id);
+            Directory.CreateDirectory(jobDir);
+            await File.WriteAllTextAsync(Path.Combine(jobDir, "procedimiento.json"),
+                System.Text.Json.JsonSerializer.Serialize(procedimiento, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }), token);
+
             // El párrafo del resumen se genera SOLO desde los nodos del procedimiento (máximo 120 palabras, sin hechos inventados).
             var resumenDesdeNodos = await _analizador.GenerarResumenDesdeNodosAsync(procedimiento.Nodos, job.Options, new ActionProgress(x => Report(job, x, token)), token);
             if (!string.IsNullOrWhiteSpace(resumenDesdeNodos)) resumen.Resumen = resumenDesdeNodos;

@@ -5,7 +5,7 @@ using System.Xml.Linq;
 
 namespace Sonr.Core;
 
-public sealed record Entregables(string Directory, string? Txt, string Docx, string? Html, string? ProcedimientoJson);
+public sealed record Entregables(string Directory, string? Txt, string Docx, string? Html);
 
 public static class MeetingOutputs
 {
@@ -53,8 +53,6 @@ public static class MeetingOutputs
             var docx = Path.Combine(writeDir, "resumen_transcripcion.docx");
             await File.WriteAllBytesAsync(docx, BuildDocx(job, resumen, procedimiento), token);
 
-            await SaveProcedimientoJsonAsync(writeDir, procedimiento, token);
-
             string? html = null;
             if (job.Options.GenerarDiagrama && procedimiento is not null)
             {
@@ -68,20 +66,13 @@ public static class MeetingOutputs
             }
             var finalDir = useDirect ? root : final;
             return new(finalDir, null, Path.Combine(finalDir, "resumen_transcripcion.docx"),
-                job.Options.GenerarDiagrama && procedimiento is not null ? Path.Combine(finalDir, "diagrama_proceso.html") : null,
-                Path.Combine(finalDir, "procedimiento.json"));
+                job.Options.GenerarDiagrama && procedimiento is not null ? Path.Combine(finalDir, "diagrama_proceso.html") : null);
         }
         catch
         {
             if (!useDirect && Directory.Exists(staging)) Directory.Delete(staging!, true);
             throw;
         }
-    }
-
-    private static async Task SaveProcedimientoJsonAsync(string writeDir, ProcedimientoDocumento procedimiento, CancellationToken token)
-    {
-        var path = Path.Combine(writeDir, "procedimiento.json");
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(procedimiento, new JsonSerializerOptions { WriteIndented = true }), token);
     }
 
     public static string RenderTxt(TranscriptDocument transcript, JobOptions options)
