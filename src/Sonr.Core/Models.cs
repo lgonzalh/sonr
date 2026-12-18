@@ -68,6 +68,24 @@ public sealed record MicroTaskSnapshot(
     double? Percent,
     bool Indeterminate);
 
+public sealed class NodoProcedimiento
+{
+    public string Id { get; set; } = "";
+    public string Titulo { get; set; } = "";
+    public string Resumen { get; set; } = "";
+    public string Carril { get; set; } = "";
+    public double Inicio { get; set; }
+    public double Fin { get; set; }
+    public List<string> Pasos { get; set; } = [];
+}
+
+public sealed class ProcedimientoDocumento
+{
+    public List<NodoProcedimiento> Nodos { get; set; } = [];
+    public List<string> Decisiones { get; set; } = [];
+    public List<string> Pendientes { get; set; } = [];
+}
+
 public static class TimeText
 {
     public static string Clock(double seconds, bool includeHours = true)
