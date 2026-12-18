@@ -10,66 +10,75 @@ public static class ReferenceFlowHtml
 {
     private static readonly string[] Colors = ["#4472C4", "#E4C700", "#785E8B", "#2F7D6D", "#C0504D"];
 
-    public static string Build(ProcesoDocumento process, string faviconDataUri)
+    public static string Build(ProcedimientoDocumento procedimiento, string faviconDataUri)
     {
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("FlujoProceso.html")
             ?? throw new InvalidOperationException("No está incorporada la plantilla del diagrama de proceso.");
         using var reader = new StreamReader(stream);
         var template = reader.ReadToEnd();
-        if (!process.EsProceso) throw new ArgumentException("El documento no representa un proceso.", nameof(process));
 
-        var lanes = process.Carriles.Select((lane, index) => new
+        var carriles = procedimiento.Nodos
+            .Select(n => n.Carril)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(c => c.Length > 0)
+            .ToList();
+        var lanes = carriles.Select((name, index) => new
         {
             id = "lane" + (index + 1),
-            name = $"{index + 1} · {lane.Nombre}",
+            name = $"{index + 1} · {name}",
             kind = "solid",
             fill = Colors[index % Colors.Length],
             text = index % Colors.Length == 1 ? "#141414" : "#ffffff"
         }).ToList();
-        var laneRows = new int[lanes.Count];
+        var laneIndexByName = carriles
+            .Select((name, index) => new { name, index })
+            .ToDictionary(x => x.name, x => x.index, StringComparer.OrdinalIgnoreCase);
+
         var boxes = new List<object>();
-        var phaseById = process.Pasos.Select((step, index) => (step.Id, Phase: index + 1))
-            .GroupBy(x => x.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Phase, StringComparer.Ordinal);
+        var phase = 1;
+        var ordered = procedimiento.Nodos.OrderBy(n => n.Inicio).ThenBy(n => n.Id).ToList();
         var lastRow = 132;
-        for (var laneIndex = 0; laneIndex < lanes.Count; laneIndex++)
+        foreach (var nodo in ordered)
         {
-            var steps = process.Pasos.Where(s => s.Carril == laneIndex).OrderBy(s => s.Inicio).ToList();
-            var startRow = laneIndex == 0 ? 132 : lastRow;
-            for (var i = 0; i < steps.Count; i++)
+            var laneIndex = laneIndexByName.TryGetValue(nodo.Carril, out var idx) ? idx : 0;
+            var row = lastRow;
+            lastRow = row + 90;
+            var lines = new List<string> { Short(nodo.Titulo, 32) };
+            if (!string.IsNullOrWhiteSpace(nodo.Resumen))
+                lines.Add(Short(nodo.Resumen, 38));
+            var box = new Dictionary<string, object?>
             {
-                var step = steps[i];
-                var row = startRow + i * 90;
-                lastRow = row;
-                var lines = new List<string> { Short(step.Titulo, 32) };
-                if (step.Lineas is { Count: > 0 } && !string.IsNullOrWhiteSpace(step.Lineas[0]))
-                    lines.Add(Short(step.Lineas[0], 38));
-                var phase = phaseById.TryGetValue(step.Id, out var phaseNumber) ? phaseNumber : 1;
-                var box = new Dictionary<string, object?>
-                {
-                    ["id"] = step.Id,
-                    ["lane"] = laneIndex,
-                    ["row"] = row,
-                    ["lines"] = lines,
-                    ["ref"] = $"Fase {phase} · {TimeText.Clock(step.Inicio)}–{TimeText.Clock(step.Fin)}",
-                    ["detail"] = string.IsNullOrWhiteSpace(step.Detalle) ? step.Titulo : step.Detalle,
-                    ["steps"] = step.Pasos?.Where(p => !string.IsNullOrWhiteSpace(p)).ToList() ?? [],
-                    ["actor"] = lanes[laneIndex].name
-                };
-                if (step.Tipo.Equals("decision", StringComparison.OrdinalIgnoreCase)) box["shape"] = "decision";
-                if (step.Tipo.Equals("fin", StringComparison.OrdinalIgnoreCase)) box["shape"] = "pill";
-                boxes.Add(box);
-            }
+                ["id"] = nodo.Id,
+                ["lane"] = laneIndex,
+                ["row"] = row,
+                ["lines"] = lines,
+                ["ref"] = $"Fase {phase} · {TimeText.Clock(nodo.Inicio)}–{TimeText.Clock(nodo.Fin)}",
+                ["detail"] = string.IsNullOrWhiteSpace(nodo.Resumen) ? nodo.Titulo : nodo.Resumen,
+                ["steps"] = nodo.Pasos?.Where(p => !string.IsNullOrWhiteSpace(p)).ToList() ?? [],
+                ["actor"] = carriles.Count > laneIndex ? lanes[laneIndex].name : ""
+            };
+            if (procedimiento.Decisiones.Contains(nodo.Titulo, StringComparer.OrdinalIgnoreCase))
+                box["shape"] = "decision";
+            boxes.Add(box);
+            phase++;
         }
-        var byId = process.Pasos.ToDictionary(p => p.Id, StringComparer.Ordinal);
-        var arrows = process.Flechas.Select(f => new
+
+        var arrows = new List<object>();
+        for (var i = 1; i < ordered.Count; i++)
         {
-            from = f.Desde,
-            to = f.Hasta,
-            kind = byId.TryGetValue(f.Desde, out var from) && byId.TryGetValue(f.Hasta, out var to) && from.Carril != to.Carril ? "flow" : "seq"
-        }).ToList();
+            var from = ordered[i - 1];
+            var to = ordered[i];
+            arrows.Add(new
+            {
+                from = from.Id,
+                to = to.Id,
+                kind = from.Carril.Equals(to.Carril, StringComparison.OrdinalIgnoreCase) ? "seq" : "flow"
+            });
+        }
+
         var config = new
         {
-            title = "Flujo de proceso · " + process.Titulo,
+            title = "Flujo de proceso · " + (string.IsNullOrWhiteSpace(procedimiento.Nodos.FirstOrDefault()?.Titulo) ? "Procedimiento" : procedimiento.Nodos.First().Titulo),
             subtitle = "Fuente: transcripción local · Clic en un paso para leer el resumen y las acciones agrupadas",
             pngName = "flujo-proceso.png",
             table = new { x = 36, y = 84, w = Math.Max(1100, lanes.Count * 410), headerH = 25, bottom = lastRow + 125 },
