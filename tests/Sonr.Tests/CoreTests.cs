@@ -223,8 +223,10 @@ public sealed class CoreTests
     public void Model_validation_weights_are_milestones_that_sum_one_hundred()
     {
         Assert.Equal(100, ModelValidationProgress.TotalWeight);
-        Assert.Equal("summary-v6+process-v7+outputs-v3", ModelCompatibilityValidator.SchemaVersion);
+        Assert.Equal("summary-v7+process-v8+outputs-v4", ModelCompatibilityValidator.SchemaVersion);
         Assert.Equal("sonr-model-validation-1", ModelCompatibilityValidator.ValidatorVersion);
+        Assert.Equal(60, ModelCompatibilityValidator.ValidationTimeoutSeconds);
+        Assert.Equal("No apto: excede 60 s", ModelCompatibilityValidator.TimeoutMessage);
         Assert.Contains("excede 60 s", ModelCompatibilityValidator.TimeoutMessage);
         var previous = 0d;
         foreach (var check in Enum.GetValues<ValidationCheck>())
@@ -343,7 +345,7 @@ public sealed class CoreTests
                 Assert.Contains(Descendants(form).OfType<GroupBox>(), g => g.Text == "Validación del modelo escogido");
                 Assert.Equal("0 %", ((Label)GetField(form, "_validationPercent")!).Text);
                 var validationProgress = typeof(MainForm).GetMethod("ApplyValidationProgress", BindingFlags.Instance | BindingFlags.NonPublic)!;
-                validationProgress.Invoke(form, [new ValidationProgress(Guid.NewGuid(), "modelo.gguf", ValidationCheck.Carga, 15, true, "Validando", "Carga mediante llama-cli")]);
+                validationProgress.Invoke(form, [new ValidationProgress(Guid.NewGuid(), "modelo.gguf", ValidationCheck.Carga, 15, true, "Validando", "Carga mediante llama-server")]);
                 Assert.Equal("15 %", ((Label)GetField(form, "_validationPercent")!).Text);
                 Assert.Equal("Validando", ((Label)GetField(form, "_validationStatus")!).Text);
                 var validationBar = GetField(form, "_validationBar")!;
@@ -705,6 +707,36 @@ public sealed class CoreTests
         Assert.DoesNotContain(allText, t => t.Contains("whisper", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(allText, t => t.Contains("large-v3", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(allText, t => t.Contains("turbo", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Schemas_are_strict_and_sanitizer_only_trims_complete_json()
+    {
+        var analyzerType = typeof(LlamaLocalAnalyzer);
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var schemaNames = new[] { "BlockSchema", "TitleShortenSchema", "FinalParagraphSchema", "ValidationActionsSchema", "BuildSummarySchema" };
+        foreach (var name in schemaNames)
+        {
+            var method = analyzerType.GetMethod(name, flags)!;
+            var args = name switch
+            {
+                "TitleShortenSchema" => new object[] { 2 },
+                "BuildSummarySchema" => new object[] { 500, 4, 200 },
+                _ => Array.Empty<object>()
+            };
+            var json = (string)method.Invoke(null, args)!;
+            using var _ = System.Text.Json.JsonDocument.Parse(json);
+            Assert.Contains("\"additionalProperties\":false", json);
+            Assert.Contains("\"required\":", json);
+            Assert.Contains("maxLength", json);
+        }
+
+        var sanitized = LlamaLocalAnalyzer.SanitizeJson("```json\n<think>x</think>Prefijo {\"a\":1} sufijo```");
+        Assert.Equal("{\"a\":1}", sanitized);
+        Assert.Throws<InvalidDataException>(() => LlamaLocalAnalyzer.SanitizeJson("{\"a\":[1,2"));
+        Assert.Equal("{\"a\":1}", LlamaLocalAnalyzer.SanitizeJson("{\"a\":1} texto {\"b\":2}"));
+        var error = Assert.Throws<InvalidDataException>(() => LlamaLocalAnalyzer.SanitizeJson("sin json"));
+        Assert.DoesNotContain("Inicio:", error.Message);
     }
 
     [Fact]

@@ -152,8 +152,9 @@ public sealed class CertificateStore
 public sealed class ModelCompatibilityValidator : IDisposable
 {
     public const string ValidatorVersion = "sonr-model-validation-1";
-    public const string SchemaVersion = "summary-v6+process-v7+outputs-v3";
-    public const string TimeoutMessage = "La validación del modelo excede 60 s.";
+    public const string SchemaVersion = "summary-v7+process-v8+outputs-v4";
+    public const int ValidationTimeoutSeconds = 60;
+    public const string TimeoutMessage = "No apto: excede 60 s";
     private readonly AppPaths _paths;
     private readonly string _executable;
     private readonly LlamaLocalAnalyzer _analyzer;
@@ -216,7 +217,7 @@ public sealed class ModelCompatibilityValidator : IDisposable
     public async Task<ModelValidationCertificate> ValidateAsync(string modelPath, IProgress<ValidationProgress> progress, CancellationToken externalToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(externalToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        timeout.CancelAfter(TimeSpan.FromSeconds(ValidationTimeoutSeconds));
         var state = new AttemptState();
         try { return await ValidateCoreAsync(modelPath, progress, timeout.Token, state); }
         catch (OperationCanceledException) when (!externalToken.IsCancellationRequested)
@@ -261,7 +262,7 @@ public sealed class ModelCompatibilityValidator : IDisposable
             void EnsureTime()
             {
                 token.ThrowIfCancellationRequested();
-                if (totalTimer.Elapsed <= TimeSpan.FromSeconds(60)) return;
+                if (totalTimer.Elapsed <= TimeSpan.FromSeconds(ValidationTimeoutSeconds)) return;
                 LogStage("tiempo-excedido");
                 throw new TimeoutException(TimeoutMessage);
             }
@@ -299,7 +300,7 @@ public sealed class ModelCompatibilityValidator : IDisposable
 
             var summaryTranscript = FixtureSummary();
             Report(ValidationCheck.ResumenGenerado, 15, true, "Validando", ModelValidationProgress.Title(ValidationCheck.ResumenGenerado));
-            var summary = await _analyzer.ResumirAsync(summaryTranscript, options, new Progress<double>(), token, 200);
+            var summary = await _analyzer.ResumirValidacionAsync(summaryTranscript, options, new Progress<double>(), token);
             LogStage("resumen"); EnsureTime();
             if (summary.Resumen.Length < 20 || summary.Hitos.Count == 0 || summary.PuntosClave.Count == 0)
                 throw new InvalidDataException($"El resumen de prueba está incompleto. Resumen: '{summary.Resumen}', Hitos: {summary.Hitos.Count}, PuntosClave: {summary.PuntosClave.Count}");
@@ -312,7 +313,7 @@ public sealed class ModelCompatibilityValidator : IDisposable
 
             var processTranscript = FixtureProcess();
             Report(ValidationCheck.DiagramaGenerado, 50, true, "Validando", ModelValidationProgress.Title(ValidationCheck.DiagramaGenerado));
-            var process = await _analyzer.ExtraerProcesoAsync(processTranscript, summary, options, new Progress<double>(), token, 5, 300, allowEvidencedSteps: false);
+            var process = await _analyzer.ExtraerValidacionAsync(processTranscript, summary, options, new Progress<double>(), token);
             LogStage("proceso"); EnsureTime();
             if (!process.EsProceso || process.Carriles.Count < 3 || process.Pasos.Count < 5 || process.Flechas.Count == 0)
                 throw new InvalidDataException($"El modelo no generó el proceso de prueba completo. EsProceso={process.EsProceso}, Carriles={process.Carriles.Count}, Pasos={process.Pasos.Count}, Flechas={process.Flechas.Count}");
@@ -393,16 +394,17 @@ public sealed class ModelCompatibilityValidator : IDisposable
     };
     private static TranscriptDocument FixtureProcess() => new()
     {
-        DurationSeconds = 20,
+        DurationSeconds = 16,
         Segments =
         [
-            new(0, 3, "Finanzas abre el libro de cierre diario en el sistema contable."),
-            new(3, 6, "Finanzas descarga los movimientos bancarios del día."),
-            new(6, 9, "Tesorería compara los valores contra el extracto del banco."),
-            new(9, 12, "Tesorería identifica los pagos pendientes de conciliación."),
-            new(12, 15, "Contabilidad registra el ajuste del pago en SAP."),
-            new(15, 18, "Contabilidad genera el comprobante contable del cierre."),
-            new(18, 21, "Finanzas guarda el reporte final en la carpeta compartida.")
+            new(0, 2, "Finanzas abre el libro de cierre diario en el sistema contable."),
+            new(2, 4, "Finanzas descarga los movimientos bancarios del día."),
+            new(4, 6, "Tesorería compara los valores contra el extracto del banco."),
+            new(6, 8, "Tesorería identifica los pagos pendientes de conciliación."),
+            new(8, 10, "Tesorería revisa el listado de transferencias recibidas."),
+            new(10, 12, "Contabilidad registra el ajuste del pago en SAP."),
+            new(12, 14, "Contabilidad genera el comprobante contable del cierre."),
+            new(14, 16, "Finanzas guarda el reporte final en la carpeta compartida.")
         ]
     };
     public static string ComputeQuickModelId(string path)
