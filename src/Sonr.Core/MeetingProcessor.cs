@@ -142,6 +142,7 @@ public sealed class MeetingProcessor
             Report(job, 1, token);
 
             ProcesoDocumento? proceso = null;
+            ProcedimientoDocumento procedimiento = new();
             if (job.Options.GenerarDiagrama)
             {
                 job.Stage = ProcessingStage.Diagrama;
@@ -156,12 +157,19 @@ public sealed class MeetingProcessor
                 Report(job, 1, token);
             }
 
+            // El modelo único se construye SIEMPRE en el flujo B; el checkbox solo decide si se renderiza el HTML.
+            procedimiento = await _analizador.ExtraerProcedimientoAsync(transcript, resumen, proceso ?? new ProcesoDocumento(), job.Options, new ActionProgress(x => Report(job, x, token)), token);
+
+            // El párrafo del resumen se genera SOLO desde los nodos del procedimiento (máximo 120 palabras, sin hechos inventados).
+            var resumenDesdeNodos = await _analizador.GenerarResumenDesdeNodosAsync(procedimiento.Nodos, job.Options, new ActionProgress(x => Report(job, x, token)), token);
+            if (!string.IsNullOrWhiteSpace(resumenDesdeNodos)) resumen.Resumen = resumenDesdeNodos;
+
             job.Stage = ProcessingStage.Documentos;
             EmitMicro(job, "documents-write", "Escribiendo resumen y diagrama", null, true);
             Report(job, 0, token);
             var existingDir = !string.IsNullOrWhiteSpace(job.OutputDirectory) && Directory.Exists(job.OutputDirectory);
             var outputRoot = existingDir ? job.OutputDirectory! : _paths.DefaultOutputDirectory;
-            var outputs = await MeetingOutputs.GenerateAsync(job, transcript, resumen, proceso, outputRoot,
+            var outputs = await MeetingOutputs.GenerateAsync(job, transcript, resumen, procedimiento, outputRoot,
                 "data:image/png;base64,AAAA", token, useExistingFolder: existingDir);
             job.OutputDirectory = outputs.Directory;
             EmitMicro(job, "documents-verified", "Documentos verificados", 100, false);
