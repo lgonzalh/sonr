@@ -32,8 +32,8 @@ public sealed class MainForm : Form
     private Panel _mainView = null!, _about = null!;
     private ListView _videoList = null!;
     private Button _add = null!, _remove = null!, _clear = null!, _start = null!, _pause = null!, _cancel = null!;
+    private Button _generateSummary = null!;
     private Button _openFolder = null!;
-    private Button _generateTxt = null!;
     private ComboBox _language = null!, _llmModels = null!;
     private Button _chooseLlmFolder = null!, _browseOutput = null!;
     private CheckBox _diagram = null!, _timestamps = null!;
@@ -442,23 +442,29 @@ public sealed class MainForm : Form
             Text = "3. Proceso", Dock = DockStyle.Fill, Font = Font,
             Padding = new Padding(_groupPadX, _groupPadY, _groupPadX, _groupPadY), Margin = Padding.Empty
         };
-        var processWidth = new[] { "Iniciar", "Pausar", "Cancelar" }.Max(ButtonWidth);
-        _start = ProcessButton("Iniciar", processWidth, async (_, _) => await StartQueueAsync());
-        _pause = ProcessButton("Pausar", processWidth, async (_, _) => await PauseAsync());
-        _cancel = ProcessButton("Cancelar", processWidth, (_, _) => CancelWork());
+
+        var flowAWidth = new[] { "Iniciar transcripción", "Pausar", "Cancelar" }.Max(ButtonWidth);
+        _start = ProcessButton("Iniciar transcripción", flowAWidth, async (_, _) => await StartTranscriptionAsync());
+        _pause = ProcessButton("Pausar", flowAWidth, async (_, _) => await PauseAsync());
+        _cancel = ProcessButton("Cancelar", flowAWidth, (_, _) => CancelWork());
+        _timestamps = new CheckBox
+        {
+            Text = "Marcas de tiempo", AutoSize = true, Font = Font, Checked = false,
+            Margin = new Padding(0, 0, S(14), 0)
+        };
+        var flowAButtonsWidth = flowAWidth * 3 + S(6) * 2;
+        var flowACheckWidth = _timestamps.PreferredSize.Width + S(14);
+
+        _generateSummary = ProcessButton("Generar resumen y diagrama", flowAWidth, async (_, _) => await GenerateSummaryAndDiagramAsync());
         _diagram = new CheckBox
         {
             Text = "Diagrama de proceso", AutoSize = true, Font = Font, Checked = false,
             Margin = new Padding(0, 0, S(14), 0)
         };
-        _timestamps = new CheckBox
-        {
-            Text = "Marcas de tiempo", AutoSize = true, Font = Font, Checked = false,
-            Margin = Padding.Empty
-        };
-        var processButtonsWidth = processWidth * 3 + S(6) * 3;
-        var checkBoxesWidth = _diagram.PreferredSize.Width + S(14) + _timestamps.PreferredSize.Width;
-        _processLeftWidth = Math.Max(processButtonsWidth, checkBoxesWidth) + S(10);
+        var flowBButtonsWidth = _generateSummary.Width;
+        var flowBCheckWidth = _diagram.PreferredSize.Width + S(14);
+
+        var leftWidth = Math.Max(Math.Max(flowAButtonsWidth, flowACheckWidth), Math.Max(flowBButtonsWidth, flowBCheckWidth)) + S(10);
 
         _microLabel = TitleLabel("Subtarea actual: —");
         _microBar = new GreenProgressBar();
@@ -496,15 +502,7 @@ public sealed class MainForm : Form
         bars.Controls.Add(_times, 0, 9);
         var barsHeight = _titleRowHeight * 4 + _barRowHeight * 3 + _barGap * 3;
 
-        var left = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = Padding.Empty,
-            Margin = Padding.Empty, AutoScroll = false
-        };
-        left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight));
-        left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var buttonRow = new FlowLayoutPanel
+        var flowAButtons = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
             AutoScroll = false, Margin = Padding.Empty, Padding = Padding.Empty
@@ -512,28 +510,79 @@ public sealed class MainForm : Form
         _start.Margin = new Padding(0, 0, S(6), 0);
         _pause.Margin = new Padding(0, 0, S(6), 0);
         _cancel.Margin = Padding.Empty;
-        buttonRow.Controls.AddRange([_start, _pause, _cancel]);
-        var checkRow = new FlowLayoutPanel
+        flowAButtons.Controls.AddRange([_start, _pause, _cancel]);
+        var flowAChecks = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
-            AutoScroll = false, Margin = Padding.Empty, Padding = new Padding(0, S(8), 0, 0)
+            AutoScroll = false, Margin = new Padding(0, S(8), 0, 0), Padding = Padding.Empty
         };
-        checkRow.Controls.AddRange([_diagram, _timestamps]);
-        left.Controls.Add(buttonRow, 0, 0);
-        left.Controls.Add(checkRow, 0, 1);
+        flowAChecks.Controls.Add(_timestamps);
+
+        var flowA = new GroupBox
+        {
+            Text = "A. Transcripción", Dock = DockStyle.Fill, Font = Font,
+            Padding = new Padding(_groupPadX, _groupPadY, _groupPadX, _groupPadY), Margin = Padding.Empty
+        };
+        var flowAHost = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
+        flowAHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        flowAHost.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight));
+        flowAHost.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight + S(8)));
+        flowAHost.Controls.Add(flowAButtons, 0, 0);
+        flowAHost.Controls.Add(flowAChecks, 0, 1);
+        flowA.Controls.Add(flowAHost);
+
+        var flowBButtons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
+            AutoScroll = false, Margin = Padding.Empty, Padding = Padding.Empty
+        };
+        flowBButtons.Controls.Add(_generateSummary);
+        var flowBChecks = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
+            AutoScroll = false, Margin = new Padding(0, S(8), 0, 0), Padding = Padding.Empty
+        };
+        flowBChecks.Controls.Add(_diagram);
+
+        var flowB = new GroupBox
+        {
+            Text = "B. Resumen y diagrama", Dock = DockStyle.Fill, Font = Font,
+            Padding = new Padding(_groupPadX, _groupPadY, _groupPadX, _groupPadY), Margin = Padding.Empty
+        };
+        var flowBHost = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = Padding.Empty, Margin = Padding.Empty, AutoScroll = false };
+        flowBHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        flowBHost.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight));
+        flowBHost.RowStyles.Add(new RowStyle(SizeType.Absolute, _buttonHeight + S(8)));
+        flowBHost.Controls.Add(flowBButtons, 0, 0);
+        flowBHost.Controls.Add(flowBChecks, 0, 1);
+        flowB.Controls.Add(flowBHost);
+
+        var flowAHeight = GroupOverhead(flowA) + _buttonHeight + (_buttonHeight + S(8));
+        var flowBHeight = GroupOverhead(flowB) + _buttonHeight + (_buttonHeight + S(8));
+
+        var left = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = Padding.Empty,
+            Margin = Padding.Empty, AutoScroll = false
+        };
+        left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, flowAHeight));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, flowBHeight));
+        left.Controls.Add(flowA, 0, 0);
+        left.Controls.Add(flowB, 0, 1);
 
         var host = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = Padding.Empty,
             Margin = Padding.Empty, AutoScroll = false
         };
-        host.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, _processLeftWidth));
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, leftWidth));
         host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        host.RowStyles.Add(new RowStyle(SizeType.Absolute, barsHeight));
+        host.RowStyles.Add(new RowStyle(SizeType.Absolute, Math.Max(barsHeight, flowAHeight + flowBHeight)));
         host.Controls.Add(left, 0, 0);
         host.Controls.Add(bars, 1, 0);
         box.Controls.Add(host);
-        _processBoxHeight = GroupOverhead(box) + barsHeight;
+        _processBoxHeight = GroupOverhead(box) + Math.Max(barsHeight, flowAHeight + flowBHeight);
         return box;
     }
 
@@ -548,8 +597,9 @@ public sealed class MainForm : Form
         line.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, _barValueWidth));
         line.RowStyles.Add(new RowStyle(SizeType.Absolute, _barRowHeight));
         bar.Height = _barHeight;
+        bar.Width = S(400);
         bar.Dock = DockStyle.None;
-        bar.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
+        bar.Anchor = AnchorStyles.Left | AnchorStyles.Top;
         bar.Margin = new Padding(0, Math.Max(0, (_barRowHeight - _barHeight) / 2), 0, 0);
         percent.AutoSize = true;
         percent.Font = Font;
@@ -588,14 +638,12 @@ public sealed class MainForm : Form
         };
         _openFolder = Button("Abrir carpeta", (_, _) => OpenOutput(""));
         _openFolder.Margin = new Padding(0, 0, S(12), 0);
-        _generateTxt = Button("Generar TXT", async (_, _) => await GenerateTxtAsync());
-        _generateTxt.Margin = new Padding(0, 0, S(12), 0);
         _resultStatus = new Label
         {
             AutoSize = true, Font = Font, ForeColor = Color.FromArgb(86, 104, 122),
             Margin = new Padding(0, Math.Max(0, (_buttonHeight - Font.Height) / 2), 0, 0)
         };
-        flow.Controls.AddRange([_openFolder, _generateTxt, _resultStatus]);
+        flow.Controls.AddRange([_openFolder, _resultStatus]);
         box.Controls.Add(flow);
         _resultsBoxHeight = GroupOverhead(box) + _buttonHeight;
         return box;
@@ -916,6 +964,7 @@ public sealed class MainForm : Form
         },
         JobStatus.Pausado => "Pausado",
         JobStatus.Cancelado => "Cancelado · reanudable",
+        JobStatus.Transcrito => "Transcrito",
         JobStatus.Listo => "Listo",
         _ => "Error"
     };
@@ -928,21 +977,16 @@ public sealed class MainForm : Form
         return "≈ " + TimeText.Duration(ProgressCalculator.EstimateRemaining(job.DurationSeconds, job.ProgressPercent, speed));
     }
 
-    private async Task StartQueueAsync()
+    private async Task StartTranscriptionAsync()
     {
         if (_runTask is not null) return;
-        if (!HasValidModelCertificate())
-        {
-            _messageStatus.Text = "Seleccione y valide un modelo GGUF antes de iniciar.";
-            return;
-        }
-        var next = SelectedJob is { Status: not JobStatus.Listo } selected
+        var next = SelectedJob is { Status: JobStatus.EnCola or JobStatus.Pausado or JobStatus.Cancelado or JobStatus.Error } selected
             ? selected
-            : _jobs.FirstOrDefault(j => j.Status is not JobStatus.Listo);
-        if (next is null) { _messageStatus.Text = "No hay trabajos pendientes"; return; }
+            : _jobs.FirstOrDefault(j => j.Status is JobStatus.EnCola or JobStatus.Pausado or JobStatus.Cancelado or JobStatus.Error);
+        if (next is null) { _messageStatus.Text = "No hay trabajos pendientes de transcripción"; return; }
         _pauseRequested = false;
         _cts = new CancellationTokenSource();
-        _runTask = RunQueueAsync(next, _cts.Token);
+        _runTask = RunTranscriptionQueueAsync(next, _cts.Token);
         UpdateControls();
         try { await _runTask; } catch { }
         finally
@@ -951,25 +995,53 @@ public sealed class MainForm : Form
             _cts?.Dispose();
             _cts = null;
             RestoreSleep();
-            if (next.Status == JobStatus.Listo) ResetMicro("Sin subtarea activa");
             RefreshJobs(next.Id);
         }
     }
 
-    private async Task RunQueueAsync(JobRecord first, CancellationToken token)
+    private async Task GenerateSummaryAndDiagramAsync()
+    {
+        if (_runTask is not null) return;
+        var selected = SelectedJob;
+        if (selected is null || (selected.Status != JobStatus.Transcrito && selected.Status != JobStatus.Listo))
+        {
+            _messageStatus.Text = "Seleccione un video transcrito para generar resumen y diagrama";
+            return;
+        }
+        if (!HasValidModelCertificate())
+        {
+            _messageStatus.Text = "Seleccione y valide un modelo GGUF antes de generar resumen y diagrama.";
+            return;
+        }
+        _pauseRequested = false;
+        _cts = new CancellationTokenSource();
+        _runTask = RunSummaryAndDiagramAsync(selected, _cts.Token);
+        UpdateControls();
+        try { await _runTask; } catch { }
+        finally
+        {
+            _runTask = null;
+            _cts?.Dispose();
+            _cts = null;
+            RestoreSleep();
+            RefreshJobs(selected.Id);
+        }
+    }
+
+    private async Task RunTranscriptionQueueAsync(JobRecord first, CancellationToken token)
     {
         BlockSleep();
-        var queue = new[] { first }.Concat(_jobs.Where(j => j != first && j.Status is not JobStatus.Listo)).ToList();
+        var queue = new[] { first }.Concat(_jobs.Where(j => j != first && j.Status is JobStatus.EnCola or JobStatus.Pausado or JobStatus.Cancelado or JobStatus.Error)).ToList();
         foreach (var job in queue)
         {
             if (token.IsCancellationRequested) break;
             job.Options = new JobOptions
             {
-                Perfil = "Máxima fidelidad (Whisper large-v3-turbo)",
-                Idioma = _language.SelectedIndex == 0 ? "auto" : "es",
+                Perfil = "Máxima fidelidad (modelo de transcripción local)",
+                Idioma = _language.SelectedIndex == 0 ? "auto" : (_language.SelectedIndex == 1 ? "es" : "pt"),
                 UsoCpu = "Automático",
                 MarcasTiempo = _timestamps.Checked,
-                GenerarDiagrama = _diagram.Checked,
+                GenerarDiagrama = false,
                 EvitarSuspension = true
             };
             job.OutputDirectory = null;
@@ -980,8 +1052,8 @@ public sealed class MainForm : Form
             RefreshJobs(job.Id);
             try
             {
-                await _processor.ProcessAsync(job, _output.Text, EmbeddedAssets.FaviconDataUri(), token);
-                _messageStatus.Text = "Procesamiento terminado";
+                await _processor.TranscribeAsync(job, _output.Text, token);
+                _messageStatus.Text = "Transcripción terminada";
             }
             catch (OperationCanceledException)
             {
@@ -1001,6 +1073,45 @@ public sealed class MainForm : Form
             _started.Remove(job.Id);
             RefreshJobs();
         }
+    }
+
+    private async Task RunSummaryAndDiagramAsync(JobRecord job, CancellationToken token)
+    {
+        BlockSleep();
+        job.OutputDirectory = _output.Text;
+        job.ProgressPercent = 0;
+        job.Error = null;
+        _started[job.Id] = DateTimeOffset.UtcNow;
+        RefreshJobs(job.Id);
+        try
+        {
+            job.Options = new JobOptions
+            {
+                Perfil = "Máxima fidelidad (modelo de transcripción local)",
+                Idioma = _language.SelectedIndex == 0 ? "auto" : (_language.SelectedIndex == 1 ? "es" : "pt"),
+                UsoCpu = "Automático",
+                MarcasTiempo = _timestamps.Checked,
+                GenerarDiagrama = _diagram.Checked,
+                EvitarSuspension = true
+            };
+            await _processor.AnalyzeAsync(job, token);
+            _messageStatus.Text = "Resumen y diagrama generados";
+        }
+        catch (OperationCanceledException)
+        {
+            job.Status = _pauseRequested ? JobStatus.Pausado : JobStatus.Cancelado;
+            await _store.SaveJobAsync(job);
+            _microLabel.Text = _pauseRequested ? "Subtarea actual: En pausa" : "Subtarea actual: Cancelado";
+            _microBar.Indeterminate = false;
+            if (!_pauseRequested) _microBar.Value = 0;
+            _messageStatus.Text = _pauseRequested ? "Pausado; punto de control guardado" : "Cancelado; puede reanudarse";
+        }
+        catch (Exception ex)
+        {
+            _messageStatus.Text = "Error: " + ex.Message;
+        }
+        _started.Remove(job.Id);
+        RefreshJobs();
     }
 
     private async Task PauseAsync()
@@ -1098,7 +1209,10 @@ public sealed class MainForm : Form
         if (_start is null) return;
         var selected = SelectedJob;
         var running = _runTask is not null;
-        _start.Enabled = !running && HasValidModelCertificate() && _jobs.Any(j => j.Status is not JobStatus.Listo);
+        var canStartTranscription = !running && _jobs.Any(j => j.Status is JobStatus.EnCola or JobStatus.Pausado or JobStatus.Cancelado or JobStatus.Error);
+        var canGenerateSummary = !running && selected is { Status: JobStatus.Transcrito or JobStatus.Listo } && HasValidModelCertificate();
+        _start.Enabled = !running && canStartTranscription;
+        _generateSummary.Enabled = !running && canGenerateSummary;
         _pause.Enabled = running && _pauseRequested == false;
         _cancel.Enabled = running;
         _remove.Enabled = !running && selected is not null;
@@ -1115,13 +1229,13 @@ public sealed class MainForm : Form
         _videoList.ForeColor = running ? SystemColors.GrayText : SystemColors.WindowText;
         var ready = selected is { Status: JobStatus.Listo };
         _openFolder.Enabled = !running && ready;
-        _generateTxt.Enabled = !running && ready;
         _resultStatus.Text = ResultLabel(selected);
     }
 
     private static string ResultLabel(JobRecord? selected) =>
         selected is null ? "Seleccione un video" :
         selected.Status == JobStatus.Error ? selected.Error ?? "Error" :
+        selected.Status == JobStatus.Transcrito ? "Transcrito" :
         selected.Status == JobStatus.Listo ? "Listo" : "";
 
     private void OpenOutput(string file)
@@ -1137,24 +1251,6 @@ public sealed class MainForm : Form
     {
         try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
         catch (Exception ex) { _messageStatus.Text = "No se pudo abrir: " + ex.Message; }
-    }
-
-    private async Task GenerateTxtAsync()
-    {
-        var job = SelectedJob;
-        if (job is null || job.OutputDirectory is null || !Directory.Exists(job.OutputDirectory))
-        {
-            _messageStatus.Text = "La carpeta de resultados no existe"; return;
-        }
-        var transcript = await _store.LoadTranscriptAsync(job.Id, CancellationToken.None);
-        if (transcript is null || transcript.Segments.Count == 0)
-        { _messageStatus.Text = "No hay transcripción disponible para este video."; return; }
-        try
-        {
-            var path = await MeetingOutputs.GenerateTxtAsync(job, transcript, job.OutputDirectory, CancellationToken.None);
-            _messageStatus.Text = "TXT generado: " + Path.GetFileName(path);
-        }
-        catch (Exception ex) { _messageStatus.Text = "Error generando TXT: " + ex.Message; }
     }
 
     private void UpdateMetrics()
