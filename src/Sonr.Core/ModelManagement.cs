@@ -345,7 +345,24 @@ public sealed class ModelCompatibilityValidator : IDisposable
                     DurationSeconds = processTranscript.DurationSeconds,
                     Options = new JobOptions { GenerarDiagrama = true, MarcasTiempo = true }
                 };
-                var outputs = await MeetingOutputs.GenerateAsync(job, processTranscript, summary, process, validationRoot, "data:image/png;base64,AAAA", token);
+                var procedimiento = new ProcedimientoDocumento
+                {
+                    Nodos = process.Pasos.Select((step, index) => new NodoProcedimiento
+                    {
+                        Id = step.Id,
+                        Titulo = step.Titulo,
+                        Resumen = step.Detalle,
+                        Carril = step.Carril < process.Carriles.Count ? process.Carriles[step.Carril].Nombre : "",
+                        Inicio = step.Inicio,
+                        Fin = step.Fin,
+                        Pasos = step.Pasos ?? []
+                    }).OrderBy(n => n.Inicio).ThenBy(n => n.Id).ToList(),
+                    Decisiones = process.Pasos
+                        .Where(p => p.Tipo.Equals("decision", StringComparison.OrdinalIgnoreCase))
+                        .Select(p => p.Titulo).ToList(),
+                    Pendientes = []
+                };
+                var outputs = await MeetingOutputs.GenerateAsync(job, processTranscript, summary, procedimiento, validationRoot, "data:image/png;base64,AAAA", token);
                 if (new FileInfo(outputs.Docx).Length == 0 ||
                     outputs.Html is null || new FileInfo(outputs.Html).Length == 0)
                     throw new InvalidDataException("No se pudieron construir los entregables de prueba (DOCX y HTML).");
