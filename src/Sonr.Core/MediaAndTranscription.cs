@@ -40,12 +40,24 @@ public sealed class MediaTools
 
     public string Python()
     {
+        var embedded = EmbeddedAssets.EnsureExtracted();
+        if (embedded is not null)
+        {
+            var embeddedPython = Path.Combine(embedded, "runtime", "python", "python.exe");
+            if (File.Exists(embeddedPython)) return embeddedPython;
+        }
         var portable = Path.Combine(_paths.RuntimeDirectory, "python", "python.exe");
         return File.Exists(portable) ? portable : "python";
     }
 
     public string WorkerScript(string name = "transcribir.py")
     {
+        var embedded = EmbeddedAssets.EnsureExtracted();
+        if (embedded is not null)
+        {
+            var embeddedScript = Path.Combine(embedded, "worker", name);
+            if (File.Exists(embeddedScript)) return embeddedScript;
+        }
         var portable = Path.Combine(_paths.BaseDirectory, "worker", name);
         if (File.Exists(portable)) return portable;
         var development = Path.GetFullPath(Path.Combine(_paths.BaseDirectory, "..", "..", "..", "worker", name));
@@ -54,6 +66,12 @@ public sealed class MediaTools
 
     public string? ModelDirectory()
     {
+        var embedded = EmbeddedAssets.EnsureExtracted();
+        if (embedded is not null)
+        {
+            var embeddedModel = Path.Combine(embedded, "modelos", "whisper");
+            if (File.Exists(Path.Combine(embeddedModel, "model.bin"))) return embeddedModel;
+        }
         var portable = Path.Combine(_paths.ModelsDirectory, "whisper");
         if (File.Exists(Path.Combine(portable, "model.bin"))) return portable;
         var standard = Path.Combine(_paths.ModelsDirectory, "estandar");
@@ -116,7 +134,7 @@ public sealed class FfmpegExtractor : IMediaExtractor
 public sealed class LocalWhisperEngine : ITranscriptionEngine
 {
     private readonly MediaTools _tools;
-    public string DisplayName => "faster-whisper · CPU local";
+    public string DisplayName => "Motor de transcripción local";
 
     public LocalWhisperEngine(MediaTools tools) => _tools = tools;
 
