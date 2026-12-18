@@ -367,6 +367,34 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void About_social_buttons_open_each_link_from_the_whole_button()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var opened = new List<string>();
+                using var panel = new AboutPanel(url => opened.Add(url));
+                var social = Descendants(panel).OfType<Button>().Where(b => b.Text != "Volver").ToList();
+                Assert.Equal(["WhatsApp", "Correo", "GitHub", "LinkedIn"], social.Select(b => b.Text).ToArray());
+                Assert.All(social, button =>
+                {
+                    Assert.Equal(Cursors.Hand, button.Cursor);
+                    Assert.Equal(AccessibleRole.Link, button.AccessibleRole);
+                });
+                foreach (var button in social) button.PerformClick();
+                var info = AboutInfo.Create();
+                Assert.Equal([info.WhatsApp, info.Email, info.GitHub, info.LinkedIn], opened.ToArray());
+            }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start(); thread.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
     public void Window_removes_obsolete_actions_and_clearing_resets_progress()
     {
         Exception? failure = null;

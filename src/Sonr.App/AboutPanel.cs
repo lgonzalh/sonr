@@ -174,10 +174,15 @@ internal sealed class AboutPanel : Panel
         {
             Text = text, Image = icon, ImageAlign = ContentAlignment.MiddleLeft,
             TextAlign = ContentAlignment.MiddleLeft, TextImageRelation = TextImageRelation.ImageBeforeText,
-            AutoSize = false, Size = new Size(S(SocialWidth), S(MainForm.BtnH)), UseVisualStyleBackColor = true,
+            AutoSize = false, Size = new Size(S(SocialWidth), S(MainForm.BtnH)),
+            FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, BackColor = SystemColors.Control,
+            Cursor = Cursors.Hand, TabStop = true, AccessibleRole = AccessibleRole.Link,
             AccessibleName = text, Margin = new Padding(0, S(3), 0, S(3)),
-            Padding = new Padding(S(4), 0, 0, 0)
+            Padding = new Padding(S(6), 0, S(6), 0)
         };
+        button.FlatAppearance.BorderColor = SystemColors.ControlDark;
+        button.FlatAppearance.MouseOverBackColor = SystemColors.Highlight;
+        button.FlatAppearance.MouseDownBackColor = SystemColors.ControlDark;
         button.Click += (_, _) => _open(url);
         parent.Controls.Add(button);
     }

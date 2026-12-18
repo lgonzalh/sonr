@@ -1288,8 +1288,27 @@ public sealed class MainForm : Form
 
     private void OpenExternal(string target)
     {
-        try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
-        catch (Exception ex) { ShowError("No se pudo abrir: " + ex.Message); }
+        if (string.IsNullOrWhiteSpace(target)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            return;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("rundll32.exe", $"url.dll,FileProtocolHandler \"{target}\"")
+                {
+                    UseShellExecute = false, CreateNoWindow = true
+                });
+                return;
+            }
+            catch
+            {
+                ShowError("No se pudo abrir el vínculo: " + ex.Message);
+            }
+        }
     }
 
     private void UpdateMetrics()
