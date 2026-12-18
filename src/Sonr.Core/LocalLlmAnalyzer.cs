@@ -56,6 +56,8 @@ public interface IAnalizadorLocal
 {
     Task<ResumenTranscripcion> ResumirAsync(TranscriptDocument transcript, JobOptions options, IProgress<double> progress, CancellationToken token);
     Task<ProcesoDocumento> ExtraerProcesoAsync(TranscriptDocument transcript, ResumenTranscripcion resumen, JobOptions options, IProgress<double> progress, CancellationToken token);
+    Task<ProcedimientoDocumento> ExtraerProcedimientoAsync(TranscriptDocument transcript, ResumenTranscripcion resumen, ProcesoDocumento proceso, JobOptions options, IProgress<double> progress, CancellationToken token);
+    Task<string> GenerarResumenDesdeNodosAsync(IReadOnlyList<NodoProcedimiento> nodos, JobOptions options, IProgress<double>? progress, CancellationToken token);
 }
 
 public sealed class LlamaLocalAnalyzer : IAnalizadorLocal, IDisposable
@@ -634,6 +636,127 @@ public sealed class LlamaLocalAnalyzer : IAnalizadorLocal, IDisposable
         var process = BuildProcessFromDrafts(draft, transcript);
         progress?.Report(1);
         return process;
+    }
+
+    public async Task<ProcedimientoDocumento> ExtraerProcedimientoAsync(
+        TranscriptDocument transcript, ResumenTranscripcion resumen, ProcesoDocumento proceso,
+        JobOptions options, IProgress<double> progress, CancellationToken token)
+    {
+        var nodos = proceso.Pasos.Select((step, index) => new NodoProcedimiento
+        {
+            Id = step.Id,
+            Titulo = step.Titulo,
+            Resumen = step.Detalle,
+            Carril = step.Carril < proceso.Carriles.Count ? proceso.Carriles[step.Carril].Nombre : "",
+            Inicio = step.Inicio,
+            Fin = step.Fin,
+            Pasos = step.Pasos ?? []
+        }).OrderBy(n => n.Inicio).ThenBy(n => n.Id).ToList();
+
+        var decisiones = nodos
+            .Zip(proceso.Pasos.OrderBy(p => p.Inicio).ThenBy(p => p.Id), (n, p) => (nodo: n, paso: p))
+            .Where(x => x.paso.Tipo.Equals("decision", StringComparison.OrdinalIgnoreCase) || IsDecisionText(x.nodo.Resumen))
+            .Select(x => x.nodo.Titulo).ToList();
+
+        var pendientes = resumen.PuntosClave
+            .Where(p => !nodos.Any(n => Similarity(p, n.Titulo) >= 0.62))
+            .ToList();
+
+        progress?.Report(1);
+        return new ProcedimientoDocumento
+        {
+            Nodos = nodos,
+            Decisiones = decisiones,
+            Pendientes = pendientes
+        };
+    }
+
+    public async Task<string> GenerarResumenDesdeNodosAsync(
+        IReadOnlyList<NodoProcedimiento> nodos, JobOptions options, IProgress<double>? progress, CancellationToken token)
+    {
+        if (nodos.Count == 0) return "";
+        var entrada = string.Join("\n", nodos.Select((n, i) => $"Nodo {i + 1}: Título={n.Titulo}; Resumen={n.Resumen}"));
+        var glosario = LoadGlossary(_paths);
+        var entidadesValidas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var n in nodos)
+        {
+            foreach (var palabra in SignificantWords(n.Titulo + " " + n.Resumen))
+                entidadesValidas.Add(palabra);
+        }
+        foreach (var kv in glosario)
+        {
+            entidadesValidas.Add(kv.Key);
+            entidadesValidas.Add(kv.Value);
+        }
+
+        string GenerarPárrafo(bool estricto)
+        {
+            var instruccion = estricto
+                ? " No mentions ninguna entidad (sistema, herramienta, área, persona) que no aparezca exactamente en los nodos o en el glosario. Si no estás seguro, omítela."
+                : " No inventes información que no esté en los nodos.";
+            return $"""
+                Redacta un párrafo de resumen en español, máximo 120 palabras, a partir únicamente de estos nodos de procedimiento. Cada nodo tiene título y resumen. {instruccion}
+                <nodos>
+                {entrada}
+                </nodos>
+                """;
+        }
+
+        var jsonSchema = """
+            {"type":"object","additionalProperties":false,"required":["resumen"],"properties":{"resumen":{"type":"string","minLength":10,"maxLength":500}}}
+            """;
+
+        string? párrafo = null;
+        for (var intento = 0; intento < 2; intento++)
+        {
+            try
+            {
+                var estricto = intento > 0;
+                var prompt = GenerarPárrafo(estricto);
+                var json = await RunModelWithRetriesAsync(prompt, 300, options, token, jsonSchema, "resumen-nodos", 0, 1);
+                var doc = JsonSerializer.Deserialize<ResumenDesdeNodos>(SanitizeJson(json), JsonOptions) ?? new ResumenDesdeNodos();
+                párrafo = doc.Resumen;
+                if (string.IsNullOrWhiteSpace(párrafo)) continue;
+                if (EsPárrafoValido(párrafo, entidadesValidas)) break;
+                párrafo = null;
+            }
+            catch (Exception ex)
+            {
+                await AppendLogLineAsync($"resumen desde nodos intento {intento + 1} falló: {ex.Message}", token);
+            }
+        }
+
+        if (párrafo is null)
+        {
+            párrafo = string.Join(" ", nodos.Select(n => n.Resumen));
+            if (párrafo.Length > 200)
+            {
+                var cut = párrafo.LastIndexOf(' ', 199);
+                if (cut > 0) párrafo = párrafo[..cut].TrimEnd() + ".";
+            }
+            await AppendLogLineAsync("resumen desde nodos: se usó párrafo extractivo tras fallo de validación", token);
+        }
+
+        progress?.Report(1);
+        return párrafo;
+    }
+
+    private static bool EsPárrafoValido(string párrafo, IReadOnlySet<string> entidadesValidas)
+    {
+        var palabras = Regex.Matches(párrafo, @"\p{L}{4,}")
+            .Select(m => m.Value)
+            .Where(w => w is not ("para" or "como" or "esta" or "este" or "sobre" or "desde" or "entre" or "cuando" or "luego" or "cada" or "todo" or "todos" or "todas" or "hacer" or "hace" or "puede" or "debe" or "solo" or "mas" or "otro" or "otra" or "ellos" or "ellas" or "porque" or "aunque" or "tiene" or "tienen" or "estar" or "queda" or "quedan" or "segun" or "mediante" or "este" or "esta"))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var palabra in palabras)
+            if (!entidadesValidas.Contains(palabra) && !entidadesValidas.Contains(palabra.ToLowerInvariant()))
+                return false;
+        return párrafo.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 120;
+    }
+
+    private sealed class ResumenDesdeNodos
+    {
+        [JsonPropertyName("resumen")]
+        public string Resumen { get; set; } = "";
     }
 
     private sealed class PreparedAction
