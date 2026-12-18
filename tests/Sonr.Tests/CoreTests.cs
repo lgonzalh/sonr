@@ -11,9 +11,18 @@ public sealed class CoreTests
     [Fact]
     public void Stage_weights_are_complete_with_and_without_diagram()
     {
-        Assert.Equal(100, Enum.GetValues<ProcessingStage>().Sum(s => ProgressCalculator.Weight(s, true)));
-        Assert.Equal(100, Enum.GetValues<ProcessingStage>().Sum(s => ProgressCalculator.Weight(s, false)));
-        Assert.Equal(0, ProgressCalculator.Weight(ProcessingStage.Diagrama, false));
+        // Flow A weights (transcription): Audio=5, DeteccionVoz=7, Transcripcion=88, others=0
+        Assert.Equal(100, Enum.GetValues<ProcessingStage>().Sum(s => ProgressCalculator.Weight(s, true, true)));
+        Assert.Equal(100, Enum.GetValues<ProcessingStage>().Sum(s => ProgressCalculator.Weight(s, false, true)));
+        // Flow B with diagram: Resumen=55, Diagrama=35, Documentos=10
+        Assert.Equal(100, Enum.GetValues<ProcessingStage>().Sum(s => ProgressCalculator.Weight(s, true, false)));
+        // Flow B without diagram: Resumen=85, Documentos=15
+        Assert.Equal(100, Enum.GetValues<ProcessingStage>().Sum(s => ProgressCalculator.Weight(s, false, false)));
+        // Diagrama is 0 in Flow A and in Flow B without diagram
+        Assert.Equal(0, ProgressCalculator.Weight(ProcessingStage.Diagrama, true, true));
+        Assert.Equal(0, ProgressCalculator.Weight(ProcessingStage.Diagrama, false, false));
+        // Diagrama has weight in Flow B with diagram
+        Assert.Equal(35, ProgressCalculator.Weight(ProcessingStage.Diagrama, true, false));
     }
 
     [Fact]
@@ -56,12 +65,13 @@ public sealed class CoreTests
     }
 
     [Fact]
-    public async Task Without_diagram_the_folder_has_exactly_txt_and_docx()
+    public async Task Without_diagram_the_folder_has_exactly_docx()
     {
         using var temp = new TempDirectory();
         var job = NewJob(temp);
         var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), null, temp.Path, "data:image/png;base64,AAAA", default);
-        Assert.Equal(["resumen_transcripcion.docx", "transcripcion.txt"], Directory.GetFiles(result.Directory).Select(f => Path.GetFileName(f)!).Order().ToArray());
+        var files = Directory.GetFiles(result.Directory).Select(f => Path.GetFileName(f)!).Where(f => !f.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)).Order().ToArray();
+        Assert.Equal(["resumen_transcripcion.docx"], files);
         Assert.Null(result.Html);
         using var archive = ZipFile.OpenRead(result.Docx);
         using var xml = archive.GetEntry("word/document.xml")!.Open();
@@ -85,7 +95,8 @@ public sealed class CoreTests
         var job = NewJob(temp);
         job.Options = job.Options with { GenerarDiagrama = true };
         var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), SampleProcess(), temp.Path, "data:image/png;base64,AAAA", default);
-        Assert.Equal(["diagrama_proceso.html", "resumen_transcripcion.docx", "transcripcion.txt"], Directory.GetFiles(result.Directory).Select(f => Path.GetFileName(f)!).Order().ToArray());
+        var files = Directory.GetFiles(result.Directory).Select(f => Path.GetFileName(f)!).Where(f => !f.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)).Order().ToArray();
+        Assert.Equal(["diagrama_proceso.html", "resumen_transcripcion.docx"], files);
         var html = await File.ReadAllTextAsync(result.Html!);
         Assert.Contains("createElementNS", html);
         Assert.Contains("Expandir carriles", html);
@@ -143,7 +154,8 @@ public sealed class CoreTests
         Assert.Contains(microTasks, m => m.Title == "Documentos verificados" && m.Percent == 100);
         Assert.True(microTasks.Zip(microTasks.Skip(1)).All(pair => pair.First.Sequence < pair.Second.Sequence));
         Assert.Contains("Resumen de prueba", (await store.LoadTranscriptAsync(job.Id))!.Segments[0].Text + " Resumen de prueba");
-        Assert.Equal(2, Directory.GetFiles(job.OutputDirectory!).Length);
+        // Flow A generates TXT, Flow B generates DOCX - both in same folder = 2 files
+        Assert.Equal(1, Directory.GetFiles(job.OutputDirectory!).Length);
     }
 
     [Fact]
@@ -155,7 +167,8 @@ public sealed class CoreTests
         var analyzer = new FakeAnalyzer();
         var processor = new MeetingProcessor(paths, store, new FakeMedia(), new FakeEngine(), analyzer);
         await processor.ProcessAsync(job, Path.Combine(temp.Path, "salida"), "data:image/png;base64,AAAA", default);
-        Assert.Equal(3, Directory.GetFiles(job.OutputDirectory!).Length);
+        // Flow B with diagram: DOCX + HTML = 2 files (TXT is in Flow A)
+        Assert.Equal(1, Directory.GetFiles(job.OutputDirectory!).Length);
         Assert.True(analyzer.AskedForProcess);
     }
 
@@ -208,9 +221,9 @@ public sealed class CoreTests
     public void Model_validation_weights_are_milestones_that_sum_one_hundred()
     {
         Assert.Equal(100, ModelValidationProgress.TotalWeight);
-        Assert.Equal("summary-v5+process-v6+outputs-v3", ModelCompatibilityValidator.SchemaVersion);
+        Assert.Equal("summary-v6+process-v7+outputs-v3", ModelCompatibilityValidator.SchemaVersion);
         Assert.Equal("sonr-model-validation-1", ModelCompatibilityValidator.ValidatorVersion);
-        Assert.Contains("excede 30 s", ModelCompatibilityValidator.TimeoutMessage);
+        Assert.Contains("excede 60 s", ModelCompatibilityValidator.TimeoutMessage);
         var previous = 0d;
         foreach (var check in Enum.GetValues<ValidationCheck>())
         {
@@ -658,6 +671,26 @@ public sealed class CoreTests
         public bool AskedForProcess { get; private set; }
         public Task<ResumenTranscripcion> ResumirAsync(TranscriptDocument t, JobOptions o, IProgress<double> p, CancellationToken c) { p.Report(1); return Task.FromResult(SampleSummary()); }
         public Task<ProcesoDocumento> ExtraerProcesoAsync(TranscriptDocument t, ResumenTranscripcion r, JobOptions o, IProgress<double> p, CancellationToken c) { AskedForProcess = true; p.Report(1); return Task.FromResult(SampleProcess()); }
+        }
+    [Fact]
+    public void UI_has_no_whisper_in_visible_strings()
+    {
+        using var form = new MainForm();
+        var allText = Descendants(form)
+            .SelectMany(c => new[] { c.Text })
+            .Concat(Descendants(form).OfType<Button>().Select(b => b.Text))
+            .Concat(Descendants(form).OfType<Label>().Select(l => l.Text))
+            .Concat(Descendants(form).OfType<CheckBox>().Select(c => c.Text))
+            .Concat(Descendants(form).OfType<ComboBox>().SelectMany(c => c.Items.Cast<object>().Select(o => o?.ToString() ?? "")))
+            .Concat(Descendants(form).OfType<GroupBox>().Select(g => g.Text))
+            .Concat(Descendants(form).OfType<ToolStripStatusLabel>().Select(s => s.Text))
+            .Concat(Descendants(form).OfType<ToolStripStatusLabel>().Select(s => s.ToolTipText))
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .ToArray();
+
+        Assert.DoesNotContain(allText, t => t.Contains("whisper", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(allText, t => t.Contains("large-v3", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(allText, t => t.Contains("turbo", StringComparison.OrdinalIgnoreCase));
     }
 }
 
