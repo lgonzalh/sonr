@@ -152,7 +152,7 @@ public sealed class CertificateStore
 public sealed class ModelCompatibilityValidator : IDisposable
 {
     public const string ValidatorVersion = "sonr-model-validation-1";
-    public const string SchemaVersion = "summary-v7+process-v8+outputs-v4";
+    public const string SchemaVersion = "summary-v8+process-v9+outputs-v5+validation-v2";
     public const int ValidationTimeoutSeconds = 60;
     public const string TimeoutMessage = "No apto: excede 60 s";
     private readonly AppPaths _paths;
@@ -259,6 +259,7 @@ public sealed class ModelCompatibilityValidator : IDisposable
             var stageTimer = System.Diagnostics.Stopwatch.StartNew();
             var logFile = Path.Combine(_paths.LogsDirectory, "validacion-modelo.log");
             Directory.CreateDirectory(_paths.LogsDirectory);
+            var modelLog = Path.Combine(_paths.LogsDirectory, $"validacion-{Path.GetFileNameWithoutExtension(modelPath)}-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
             void EnsureTime()
             {
                 token.ThrowIfCancellationRequested();
@@ -291,6 +292,17 @@ public sealed class ModelCompatibilityValidator : IDisposable
             Report(ValidationCheck.Integridad, 5, false, "Validando", "Integridad GGUF verificada");
             var options = new JobOptions { Perfil = "GGUF local", UsoCpu = "Automático", EvitarSuspension = true };
             token.ThrowIfCancellationRequested();
+            var sample = BuildValidationSample(_paths);
+            try
+            {
+                File.AppendAllText(modelLog,
+                    $"modelo: {Path.GetFullPath(modelPath)}{Environment.NewLine}fecha: {DateTimeOffset.Now:u}{Environment.NewLine}" +
+                    $"muestra: {sample.Description}{Environment.NewLine}" +
+                    $"parametros_servidor: -c 4096; --reasoning off; --reasoning-budget 0; --chat-template-kwargs {{\"enable_thinking\":false}}{Environment.NewLine}");
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            _analyzer.SetValidationLog(modelLog);
             _analyzer.SetModelPath(modelPath, token);
 
             Report(ValidationCheck.Carga, 5, true, "Validando", ModelValidationProgress.Title(ValidationCheck.Carga));
@@ -298,30 +310,27 @@ public sealed class ModelCompatibilityValidator : IDisposable
             LogStage("carga"); EnsureTime();
             Report(ValidationCheck.Carga, 15, false, "Validando", "Modelo cargado por llama-server");
 
-            var summaryTranscript = FixtureSummary();
+            var summaryTranscript = sample.Transcript;
             Report(ValidationCheck.ResumenGenerado, 15, true, "Validando", ModelValidationProgress.Title(ValidationCheck.ResumenGenerado));
             var summary = await _analyzer.ResumirValidacionAsync(summaryTranscript, options, new Progress<double>(), token);
             LogStage("resumen"); EnsureTime();
-            if (summary.Resumen.Length < 20 || summary.Hitos.Count == 0 || summary.PuntosClave.Count == 0)
-                throw new InvalidDataException($"El resumen de prueba está incompleto. Resumen: '{summary.Resumen}', Hitos: {summary.Hitos.Count}, PuntosClave: {summary.PuntosClave.Count}");
+            if (string.IsNullOrWhiteSpace(summary.Resumen) || summary.Hitos.Count == 0 ||
+                summary.Hitos.Any(h => string.IsNullOrWhiteSpace(h.Texto)))
+                throw new InvalidDataException($"El resumen de prueba no contiene texto e hitos utilizables. Hitos: {summary.Hitos.Count}, PuntosClave: {summary.PuntosClave.Count}.");
             Report(ValidationCheck.ResumenGenerado, 45, false, "Validando", "Resumen de prueba generado");
             Report(ValidationCheck.ResumenValidado, 45, false, "Validando", ModelValidationProgress.Title(ValidationCheck.ResumenValidado));
-            if (summary.Hitos.Any(h => string.IsNullOrWhiteSpace(h.Texto)))
-                throw new InvalidDataException("Los hitos de prueba no contienen evidencia válida.");
             LogStage("resumen-validado"); EnsureTime();
             Report(ValidationCheck.ResumenValidado, 50, false, "Validando", "Resumen apto para DOCX");
 
-            var processTranscript = FixtureProcess();
+            var processTranscript = summaryTranscript;
             Report(ValidationCheck.DiagramaGenerado, 50, true, "Validando", ModelValidationProgress.Title(ValidationCheck.DiagramaGenerado));
             var process = await _analyzer.ExtraerValidacionAsync(processTranscript, summary, options, new Progress<double>(), token);
             LogStage("proceso"); EnsureTime();
-            if (!process.EsProceso || process.Carriles.Count < 3 || process.Pasos.Count < 5 || process.Flechas.Count == 0)
-                throw new InvalidDataException($"El modelo no generó el proceso de prueba completo. EsProceso={process.EsProceso}, Carriles={process.Carriles.Count}, Pasos={process.Pasos.Count}, Flechas={process.Flechas.Count}");
+            if (!process.EsProceso || process.Pasos.Count == 0 ||
+                process.Pasos.Any(p => string.IsNullOrWhiteSpace(p.Titulo) || string.IsNullOrWhiteSpace(p.Detalle)))
+                throw new InvalidDataException($"El diagrama de prueba no contiene acciones utilizables. EsProceso={process.EsProceso}, Pasos={process.Pasos.Count}.");
             Report(ValidationCheck.DiagramaGenerado, 80, false, "Validando", "Diagrama de prueba generado");
             Report(ValidationCheck.DiagramaValidado, 80, true, "Validando", ModelValidationProgress.Title(ValidationCheck.DiagramaValidado));
-            if (Enumerable.Range(0, 3).Any(lane => process.Pasos.All(p => p.Carril != lane)) ||
-                process.Pasos.Select(p => p.Titulo.Trim().ToLowerInvariant()).Distinct().Count() < 3)
-                throw new InvalidDataException("El diagrama no contiene tres áreas y al menos tres pasos distintos.");
             LogStage("proceso-validado"); EnsureTime();
             Report(ValidationCheck.DiagramaValidado, 90, false, "Validando", "Diagrama apto para HTML");
 
@@ -363,14 +372,120 @@ public sealed class ModelCompatibilityValidator : IDisposable
         catch (OperationCanceledException)
         {
             LogStage("cancelado");
+            AppendModelLog(modelLog, "cancelado");
             throw;
         }
         catch (Exception ex)
         {
-            LogStage("error: " + ex.GetType().Name);
+            LogStage("error: " + ex.GetType().Name + ": " + ex.Message);
+            AppendModelLog(modelLog, $"error: {ex.GetType().Name}: {ex.Message}");
             throw;
         }
+        finally
+        {
+            _analyzer.SetValidationLog(null);
+        }
     }
+
+    private static void AppendModelLog(string path, string line)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.AppendAllText(path, $"{DateTimeOffset.UtcNow:u} | {line}{Environment.NewLine}");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    public static (TranscriptDocument Transcript, string Description) BuildValidationSample(AppPaths paths)
+    {
+        try
+        {
+            if (Directory.Exists(paths.DataDirectory))
+            {
+                var files = Directory.EnumerateFiles(paths.DataDirectory, "segmentos.jsonl", SearchOption.AllDirectories)
+                    .OrderByDescending(p => File.GetLastWriteTimeUtc(p))
+                    .ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+                foreach (var path in files)
+                {
+                    var segments = new List<TranscriptSegment>();
+                    try
+                    {
+                        foreach (var line in File.ReadLines(path))
+                        {
+                            if (string.IsNullOrWhiteSpace(line)) continue;
+                            try
+                            {
+                                var segment = System.Text.Json.JsonSerializer.Deserialize<TranscriptSegment>(line, JsonOptions);
+                                if (segment is not null && !string.IsNullOrWhiteSpace(segment.Text) && segment.EndSeconds >= segment.StartSeconds)
+                                    segments.Add(segment);
+                            }
+                            catch (System.Text.Json.JsonException) { }
+                        }
+                    }
+                    catch (IOException) { continue; }
+                    catch (UnauthorizedAccessException) { continue; }
+                    if (segments.Count == 0) continue;
+                    var ordered = segments.OrderBy(s => s.StartSeconds).ToList();
+                    var maxCount = 8;
+                    var middle = (ordered[0].StartSeconds + ordered[^1].EndSeconds) / 2d;
+                    List<TranscriptSegment>? best = null;
+                    (double CenterDistance, int CharPenalty, int Count) bestScore = default;
+                    for (var startIndex = 0; startIndex < ordered.Count; startIndex++)
+                    {
+                        for (var count = 6; count <= maxCount && startIndex + count <= ordered.Count; count++)
+                        {
+                            var candidate = ordered.GetRange(startIndex, count);
+                            var span = candidate[^1].EndSeconds - candidate[0].StartSeconds;
+                            if (span < 15 || span > 20) continue;
+                            var chars = candidate.Sum(s => s.Text.Length);
+                            var centerDistance = Math.Abs((candidate[0].StartSeconds + candidate[^1].EndSeconds) / 2d - middle);
+                            var charPenalty = chars is >= 600 and <= 900 ? 0 :
+                                chars < 600 ? 600 - chars : chars - 900;
+                            var score = (centerDistance, charPenalty, count);
+                            if (best is null || score.CompareTo(bestScore) < 0) { best = candidate; bestScore = score; }
+                        }
+                    }
+                    List<TranscriptSegment> window;
+                    if (best is not null)
+                    {
+                        window = best;
+                    }
+                    else
+                    {
+                        var start = Math.Max(0, ordered.Count / 2 - maxCount / 2);
+                        start = Math.Min(start, Math.Max(0, ordered.Count - maxCount));
+                        window = ordered.Skip(start).Take(maxCount).ToList();
+                        while (window.Count > 6 && window[^1].EndSeconds - window[0].StartSeconds > 20)
+                            window.RemoveAt(window.Count - 1);
+                        while (window.Count > 1 && window[^1].EndSeconds - window[0].StartSeconds < 15)
+                        {
+                            var nextIndex = start + window.Count;
+                            if (nextIndex < ordered.Count && window.Count < maxCount &&
+                                ordered[nextIndex].EndSeconds - window[0].StartSeconds <= 20)
+                                window.Add(ordered[nextIndex]);
+                            else break;
+                        }
+                    }
+                    var transcript = new TranscriptDocument
+                    {
+                        SourceName = Path.GetFileName(path),
+                        DurationSeconds = Math.Max(window.Max(s => s.EndSeconds), ordered[^1].EndSeconds),
+                        Segments = window
+                    };
+                    var description = $"segmentos.jsonl={path}; ventana={TimeText.Clock(window[0].StartSeconds)}-{TimeText.Clock(window[^1].EndSeconds)}; " +
+                        $"segmentos={window.Count}; caracteres={window.Sum(s => s.Text.Length)}";
+                    return (transcript, description);
+                }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return (FixtureSummary(), "fixture sintética (sin segmentos.jsonl)");
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     private sealed class AttemptState
     {

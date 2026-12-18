@@ -1,5 +1,8 @@
 using System.IO.Compression;
+using System.Net;
 using System.Reflection;
+using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 using Sonr.App;
 using Sonr.Core;
@@ -271,7 +274,7 @@ public sealed class CoreTests
     public void Model_validation_weights_are_milestones_that_sum_one_hundred()
     {
         Assert.Equal(100, ModelValidationProgress.TotalWeight);
-        Assert.Equal("summary-v7+process-v8+outputs-v4", ModelCompatibilityValidator.SchemaVersion);
+        Assert.Equal("summary-v8+process-v9+outputs-v5+validation-v2", ModelCompatibilityValidator.SchemaVersion);
         Assert.Equal("sonr-model-validation-1", ModelCompatibilityValidator.ValidatorVersion);
         Assert.Equal(60, ModelCompatibilityValidator.ValidationTimeoutSeconds);
         Assert.Equal("No apto: excede 60 s", ModelCompatibilityValidator.TimeoutMessage);
@@ -589,6 +592,205 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public async Task Validation_summary_retries_length_with_double_budget_and_half_sample_and_logs_details()
+    {
+        using var temp = new TempDirectory();
+        var model = Path.Combine(temp.Path, "modelo.gguf");
+        File.WriteAllText(model, "GGUF");
+        var log = Path.Combine(temp.Path, "logs", "validacion-modelo.txt");
+        var bodies = new List<string>();
+        var handler = new StubHandler((body, call) =>
+        {
+            bodies.Add(body);
+            if (call == 0) return ChatResponse("{\"resumen\":\"texto cortado", "length", 300, 600);
+            return ChatResponse("""{"resumen":"Resumen suficientemente largo para validar la muestra.","hitos":[{"texto":"Hito principal","segundo":2}],"puntos_clave":["Punto clave principal"]}""", "stop", 300, 80);
+        });
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:1234/") };
+        var analyzer = new LlamaLocalAnalyzer(new AppPaths(temp.Path), modelPath: model, fixedClient: client);
+        analyzer.SetValidationLog(log);
+        var transcript = new TranscriptDocument
+        {
+            DurationSeconds = 20,
+            Segments = Enumerable.Range(0, 8).Select(i => new TranscriptSegment(i * 2, i * 2 + 2, $"Segmento {i} con texto suficiente para la prueba.")).ToList()
+        };
+        var summary = await analyzer.ResumirValidacionAsync(transcript, new JobOptions(), new Progress<double>(), default);
+        Assert.Equal(2, handler.Calls);
+        Assert.False(string.IsNullOrWhiteSpace(summary.Resumen));
+        Assert.Single(summary.Hitos);
+        using var first = JsonDocument.Parse(bodies[0]);
+        using var second = JsonDocument.Parse(bodies[1]);
+        Assert.Equal(600, first.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.Equal(1200, second.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.False(first.RootElement.GetProperty("chat_template_kwargs").GetProperty("enable_thinking").GetBoolean());
+        var firstPrompt = first.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!;
+        var secondPrompt = second.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!;
+        Assert.Contains("Segmento 7", firstPrompt);
+        Assert.DoesNotContain("Segmento 7", secondPrompt);
+        Assert.True(secondPrompt.Length < firstPrompt.Length);
+        var logText = await File.ReadAllTextAsync(log);
+        Assert.Contains("finish_reason: length", logText);
+        Assert.Contains("prompt_tokens: 300", logText);
+        Assert.Contains("completion_tokens: 600", logText);
+        Assert.Contains("tiempo_s:", logText);
+        Assert.Contains("max_tokens=600", logText);
+        Assert.Contains("max_tokens=1200", logText);
+        Assert.Contains("-c 4096", logText);
+        Assert.Contains("chat_template_kwargs", logText);
+        Assert.Contains("--- prompt ---", logText);
+        Assert.Contains("--- salida cruda HTTP 200", logText);
+        Assert.Contains("contiene_think: False", logText);
+        Assert.Contains("reintento resumen", logText);
+    }
+
+    [Fact]
+    public async Task Validation_sanitizes_think_blocks_and_garbage_around_json()
+    {
+        using var temp = new TempDirectory();
+        var model = Path.Combine(temp.Path, "modelo.gguf");
+        File.WriteAllText(model, "GGUF");
+        var log = Path.Combine(temp.Path, "logs", "validacion-think.txt");
+        var bodies = new List<string>();
+        var handler = new StubHandler((body, _) =>
+        {
+            bodies.Add(body);
+            var content = "```json\nrazonamiento interno largo<think>contenido</think>\nBasura inicial " +
+                "{\"resumen\":\"Resumen suficientemente largo para validar la muestra.\",\"hitos\":[{\"texto\":\"Hito principal\",\"segundo\":2}],\"puntos_clave\":[\"Punto clave principal\"]} " +
+                "texto final```\nsobrante";
+            return ChatResponse(content, "stop", 280, 90);
+        });
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:1234/") };
+        var analyzer = new LlamaLocalAnalyzer(new AppPaths(temp.Path), modelPath: model, fixedClient: client);
+        analyzer.SetValidationLog(log);
+        var transcript = new TranscriptDocument
+        {
+            DurationSeconds = 10,
+            Segments = [new(0, 4, "Revisamos el cierre diario con el equipo."), new(4, 8, "El equipo aprobó el cierre y guardó la evidencia.")]
+        };
+        var summary = await analyzer.ResumirValidacionAsync(transcript, new JobOptions(), new Progress<double>(), default);
+        Assert.Single(bodies);
+        Assert.False(string.IsNullOrWhiteSpace(summary.Resumen));
+        Assert.Single(summary.Hitos);
+        using var request = JsonDocument.Parse(bodies[0]);
+        Assert.False(request.RootElement.GetProperty("chat_template_kwargs").GetProperty("enable_thinking").GetBoolean());
+        var logText = await File.ReadAllTextAsync(log);
+        Assert.Contains("contiene_think: True", logText);
+        Assert.Contains("--- salida ---", logText);
+        Assert.Contains("<think>", logText);
+    }
+
+    [Fact]
+    public async Task Validation_length_after_retry_fails_with_detail_in_log_and_short_ui_message()
+    {
+        using var temp = new TempDirectory();
+        var model = Path.Combine(temp.Path, "modelo.gguf");
+        File.WriteAllText(model, "GGUF");
+        var log = Path.Combine(temp.Path, "logs", "validacion-truncada.txt");
+        var handler = new StubHandler((_, _) => ChatResponse("{\"resumen\":\"cortado", "length", 310, 1200));
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:1234/") };
+        var analyzer = new LlamaLocalAnalyzer(new AppPaths(temp.Path), modelPath: model, fixedClient: client);
+        analyzer.SetValidationLog(log);
+        var transcript = new TranscriptDocument
+        {
+            DurationSeconds = 10,
+            Segments = [new(0, 4, "Revisamos el cierre diario con el equipo."), new(4, 8, "El equipo aprobó el cierre y guardó la evidencia.")]
+        };
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            analyzer.ResumirValidacionAsync(transcript, new JobOptions(), new Progress<double>(), default));
+        Assert.Equal(2, handler.Calls);
+        Assert.Contains("finish_reason=length", error.Message);
+        Assert.Contains("max_tokens=1200", error.Message);
+        Assert.Contains("completion_tokens=1200", error.Message);
+        var logText = await File.ReadAllTextAsync(log);
+        Assert.Contains("reintento resumen", logText);
+        Assert.Contains("finish_reason=length", logText);
+        Assert.Contains("completion_tokens: 1200", logText);
+        var shortMessage = (string)typeof(MainForm).GetMethod("ShortValidationMessage", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [error.Message])!;
+        Assert.Equal("No apto: respuesta incompleta (ver registro)", shortMessage);
+        Assert.True(shortMessage.Length <= 90);
+        Assert.DoesNotContain("finish_reason", shortMessage);
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var form = new MainForm();
+                typeof(MainForm).GetMethod("SetValidationMessage", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .Invoke(form, [shortMessage, error.Message]);
+                var current = (Label)GetField(form, "_validationCurrent")!;
+                var tooltip = (ToolTip)GetField(form, "_validationTooltip")!;
+                Assert.Equal(shortMessage, current.Text);
+                Assert.Contains("finish_reason=length", tooltip.GetToolTip(current));
+            }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start(); thread.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
+    public void Validation_sample_uses_deterministic_segmentos_window_and_falls_back_to_fixture()
+    {
+        using var temp = new TempDirectory();
+        var app = Path.Combine(temp.Path, "aplicacion_exe");
+        Directory.CreateDirectory(app);
+        var paths = new AppPaths(app);
+        paths.EnsureCreated();
+        var (fixture, fixtureDescription) = ModelCompatibilityValidator.BuildValidationSample(paths);
+        Assert.Contains("fixture", fixtureDescription);
+        Assert.NotEmpty(fixture.Segments);
+        var jobDir = Path.Combine(paths.DataDirectory, "trabajos", "abc123");
+        Directory.CreateDirectory(jobDir);
+        var segments = Enumerable.Range(0, 24)
+            .Select(i => new TranscriptSegment(i * 2.2, i * 2.2 + 2.2, $"Segmento {i:00} " + new string('x', 75)))
+            .ToList();
+        File.WriteAllLines(Path.Combine(jobDir, "segmentos.jsonl"), segments.Select(s => JsonSerializer.Serialize(s)));
+        var (first, description) = ModelCompatibilityValidator.BuildValidationSample(paths);
+        var (second, secondDescription) = ModelCompatibilityValidator.BuildValidationSample(paths);
+        Assert.Contains("segmentos.jsonl", description);
+        Assert.Contains("ventana=", description);
+        Assert.Contains("segmentos=", description);
+        Assert.Contains("caracteres=", description);
+        Assert.Equal(description, secondDescription);
+        Assert.InRange(first.Segments.Count, 6, 8);
+        var span = first.Segments[^1].EndSeconds - first.Segments[0].StartSeconds;
+        Assert.InRange(span, 15, 20);
+        Assert.InRange(first.Segments.Sum(s => s.Text.Length), 600, 900);
+        Assert.True(first.Segments[0].StartSeconds > 0);
+        Assert.Equal(first.Segments.Select(s => s.StartSeconds), second.Segments.Select(s => s.StartSeconds));
+        Assert.All(first.Segments, s => Assert.Contains("Segmento", s.Text));
+    }
+
+    [Fact]
+    public async Task Validation_accepts_single_action_and_generates_certificate()
+    {
+        using var temp = new TempDirectory();
+        var app = Path.Combine(temp.Path, "aplicacion_exe");
+        Directory.CreateDirectory(app);
+        var paths = new AppPaths(app);
+        paths.EnsureCreated();
+        var model = Path.Combine(temp.Path, "modelo.gguf");
+        File.WriteAllBytes(model, "GGUF-DATOS"u8.ToArray());
+        var handler = new StubHandler((body, _) =>
+        {
+            if (body.Contains("\"acciones\"", StringComparison.Ordinal))
+                return ChatResponse("""{"acciones":[{"titulo":"Revisar cierre","detalle":"Revisar cierre diario","inicio":0,"fin":2,"actor":"Equipo","sistema":"Sonr"}]}""", "stop", 260, 60);
+            return ChatResponse("""{"resumen":"Se revisó el cierre diario de tesorería.","hitos":[{"texto":"Revisión del cierre diario","segundo":0}],"puntos_clave":["Cierre diario revisado"]}""", "stop", 260, 70);
+        });
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:1234/") };
+        var analyzer = new LlamaLocalAnalyzer(paths, modelPath: model, fixedClient: client);
+        using var validator = new ModelCompatibilityValidator(paths, analyzer);
+        var certificate = await validator.ValidateAsync(model, new Progress<ValidationProgress>(), default);
+        Assert.True(certificate.SummaryPassed);
+        Assert.True(certificate.DiagramPassed);
+        Assert.True(certificate.DeliverablesPassed);
+        Assert.Equal(ModelCompatibilityValidator.SchemaVersion, certificate.SchemaVersion);
+        Assert.True(handler.Calls >= 2);
+        Assert.NotNull(validator.FindValidCached(model));
+    }
+
+    [Fact]
     public async Task Real_local_model_generates_summary_and_recognizes_a_process_when_enabled()
     {
         var realModel = Environment.GetEnvironmentVariable("SONR_REAL_GGUF");
@@ -703,6 +905,36 @@ public sealed class CoreTests
         Pasos = [new() { Id = "P1", Carril = 0, Titulo = "Abrir libro", Detalle = "Se abre el libro.", Inicio = 5, Fin = 8 }, new() { Id = "P2", Carril = 1, Titulo = "Confirmar corte", Detalle = "Queda pendiente.", Inicio = 13, Fin = 16 }],
         Flechas = [new("P1", "P2")]
     };
+
+    private sealed class StubHandler(Func<string, int, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+            return respond(body, Calls++);
+        }
+    }
+
+    private static HttpResponseMessage ChatResponse(string content, string finishReason, int promptTokens, int completionTokens)
+    {
+        var envelope = JsonSerializer.Serialize(new
+        {
+            choices = new[]
+            {
+                new
+                {
+                    finish_reason = finishReason,
+                    message = new { role = "assistant", content }
+                }
+            },
+            usage = new { prompt_tokens = promptTokens, completion_tokens = completionTokens }
+        });
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(envelope, Encoding.UTF8, "application/json")
+        };
+    }
 
     private sealed class FakeMedia : IMediaExtractor
     {

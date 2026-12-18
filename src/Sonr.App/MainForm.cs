@@ -868,8 +868,25 @@ public sealed class MainForm : Form
         _validationTooltip.SetToolTip(_validationCurrent, fullMessage ?? text);
     }
 
-    private static string ShortValidationMessage(string message) =>
-        ShortMessage(message, "No se pudo validar el archivo.");
+    private static string ShortValidationMessage(string? message)
+    {
+        var clean = string.Join(" ", (message ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        if (clean.Contains("truncad", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("incompleta", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("finish_reason", StringComparison.OrdinalIgnoreCase))
+            return "No apto: respuesta incompleta (ver registro)";
+        if (clean.Contains("resumen", StringComparison.OrdinalIgnoreCase))
+            return "No apto: resumen de prueba incompleto (ver registro)";
+        if (clean.Contains("proceso", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("diagrama", StringComparison.OrdinalIgnoreCase))
+            return "No apto: diagrama de prueba incompleto (ver registro)";
+        if (clean.Contains("excede 60", StringComparison.OrdinalIgnoreCase))
+            return "No apto: excede 60 s";
+        var label = ShortMessage(clean, "No apto: no se pudo validar (ver registro)");
+        return label.Contains("finish_reason", StringComparison.OrdinalIgnoreCase)
+            ? "No apto: respuesta incompleta (ver registro)"
+            : label;
+    }
 
     private static string ShortMessage(string? message, string fallback = "Error desconocido.")
     {
