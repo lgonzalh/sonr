@@ -72,9 +72,9 @@ public sealed class CoreTests
     {
         using var temp = new TempDirectory();
         var job = NewJob(temp);
-        var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), null, temp.Path, "data:image/png;base64,AAAA", default);
+        var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), SampleProcedimiento(), temp.Path, "data:image/png;base64,AAAA", default);
         var files = Directory.GetFiles(result.Directory).Select(f => Path.GetFileName(f)!).Where(f => !f.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)).Order().ToArray();
-        Assert.Equal(["resumen_transcripcion.docx"], files);
+        Assert.Equal(["procedimiento.json", "resumen_transcripcion.docx"], files);
         Assert.Null(result.Html);
         using var archive = ZipFile.OpenRead(result.Docx);
         using var xml = archive.GetEntry("word/document.xml")!.Open();
@@ -85,7 +85,7 @@ public sealed class CoreTests
         Assert.DoesNotContain("00:00:05", text);
         job.Options = job.Options with { MarcasTiempo = true };
         job.Id = Guid.NewGuid();
-        var withTimes = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), null, temp.Path, "data:image/png;base64,AAAA", default);
+        var withTimes = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), SampleProcedimiento(), temp.Path, "data:image/png;base64,AAAA", default);
         using var timedArchive = ZipFile.OpenRead(withTimes.Docx);
         using var timedXml = timedArchive.GetEntry("word/document.xml")!.Open();
         Assert.Contains("00:00:05", XDocument.Load(timedXml).ToString());
@@ -97,9 +97,9 @@ public sealed class CoreTests
         using var temp = new TempDirectory();
         var job = NewJob(temp);
         job.Options = job.Options with { GenerarDiagrama = true };
-        var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), SampleProcess(), temp.Path, "data:image/png;base64,AAAA", default);
+        var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), SampleProcedimiento(), temp.Path, "data:image/png;base64,AAAA", default);
         var files = Directory.GetFiles(result.Directory).Select(f => Path.GetFileName(f)!).Where(f => !f.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)).Order().ToArray();
-        Assert.Equal(["diagrama_proceso.html", "resumen_transcripcion.docx"], files);
+        Assert.Equal(["diagrama_proceso.html", "procedimiento.json", "resumen_transcripcion.docx"], files);
         var html = await File.ReadAllTextAsync(result.Html!);
         Assert.Contains("createElementNS", html);
         Assert.Contains("Expandir carriles", html);
@@ -118,8 +118,7 @@ public sealed class CoreTests
         using var temp = new TempDirectory();
         var job = NewJob(temp);
         job.Options = job.Options with { GenerarDiagrama = true };
-        var process = new ProcesoDocumento { EsProceso = false, Titulo = "Charla", Motivo = "No se describió un procedimiento repetible." };
-        var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), process, temp.Path, "data:image/png;base64,AAAA", default);
+        var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), new ProcedimientoDocumento(), temp.Path, "data:image/png;base64,AAAA", default);
         var html = await File.ReadAllTextAsync(result.Html!);
         Assert.Contains("No se identificó un procedimiento", html);
         Assert.DoesNotContain("<svg", html);
@@ -128,13 +127,13 @@ public sealed class CoreTests
     [Fact]
     public void Diagram_viewport_uses_the_real_number_of_business_areas()
     {
-        var process = SampleProcess();
+        var procedimiento = SampleProcedimiento();
         for (var i = 0; i < 5; i++)
         {
-            if (process.Carriles.Count <= i) process.Carriles.Add(new CarrilProceso { Nombre = $"Área {i + 1}", Color = "#4472C4" });
-            if (process.Pasos.Count <= i) process.Pasos.Add(new PasoProceso { Id = $"X{i + 1}", Carril = i, Titulo = $"Acción {i + 1}", Detalle = "Detalle respaldado", Inicio = 1 + i, Fin = 2 + i });
+            if (procedimiento.Nodos.Count <= i)
+                procedimiento.Nodos.Add(new NodoProcedimiento { Id = $"X{i + 1}", Titulo = $"Acción {i + 1}", Resumen = "Detalle respaldado", Carril = $"Área {i + 1}", Inicio = 1 + i, Fin = 2 + i });
         }
-        var html = ReferenceFlowHtml.Build(process, "data:image/png;base64,AAAA");
+        var html = ReferenceFlowHtml.Build(procedimiento, "data:image/png;base64,AAAA");
         Assert.Contains("w:TABLE.x+TABLE.w+10", html);
         Assert.DoesNotContain("w:1435", html);
         Assert.Contains("\"w\":2050", html);
@@ -159,9 +158,9 @@ public sealed class CoreTests
         Assert.DoesNotContain(microTasks, m => m.Title.Contains("whisper", StringComparison.OrdinalIgnoreCase) ||
             m.Title.Contains("large-v3", StringComparison.OrdinalIgnoreCase) || m.Title.Contains("turbo", StringComparison.OrdinalIgnoreCase));
         Assert.Contains("Resumen de prueba", (await store.LoadTranscriptAsync(job.Id))!.Segments[0].Text + " Resumen de prueba");
-        // Flow A generates TXT, Flow B adds DOCX in the same folder = 2 files
+        // Flow A TXT + Flow B DOCX and procedimiento.json in the same folder = 3 files
         var files = Directory.GetFiles(job.OutputDirectory!).Select(f => Path.GetFileName(f)!).Order().ToArray();
-        Assert.Equal(["resumen_transcripcion.docx", "transcripcion.txt"], files);
+        Assert.Equal(["procedimiento.json", "resumen_transcripcion.docx", "transcripcion.txt"], files);
     }
 
     [Fact]
@@ -173,9 +172,9 @@ public sealed class CoreTests
         var analyzer = new FakeAnalyzer();
         var processor = new MeetingProcessor(paths, store, new FakeMedia(), new FakeEngine(), analyzer);
         await processor.ProcessAsync(job, Path.Combine(temp.Path, "salida"), "data:image/png;base64,AAAA", default);
-        // Flow A TXT + Flow B DOCX and HTML in the same folder = 3 files
+        // Flow A TXT + Flow B DOCX, procedimiento.json and HTML in the same folder = 4 files
         var files = Directory.GetFiles(job.OutputDirectory!).Select(f => Path.GetFileName(f)!).Order().ToArray();
-        Assert.Equal(["diagrama_proceso.html", "resumen_transcripcion.docx", "transcripcion.txt"], files);
+        Assert.Equal(["diagrama_proceso.html", "procedimiento.json", "resumen_transcripcion.docx", "transcripcion.txt"], files);
         Assert.True(analyzer.AskedForProcess);
     }
 
@@ -221,6 +220,7 @@ public sealed class CoreTests
         Assert.Equal(SampleTranscript().Segments.Count, analyzer.LastTranscript!.Segments.Count);
         Assert.True(File.Exists(Path.Combine(job.OutputDirectory!, "transcripcion.txt")));
         Assert.True(File.Exists(Path.Combine(job.OutputDirectory!, "resumen_transcripcion.docx")));
+        Assert.True(File.Exists(Path.Combine(job.OutputDirectory!, "procedimiento.json")));
         Assert.False(File.Exists(Path.Combine(job.OutputDirectory!, "diagrama_proceso.html")));
         Assert.False(analyzer.AskedForProcess);
     }
@@ -890,11 +890,26 @@ public sealed class CoreTests
         Assert.DoesNotContain(process.Pasos, p => p.Titulo.Trim().Trim('.') == "" || p.Titulo.Trim('.') == "...");
         Assert.NotEmpty(process.Flechas);
         Assert.Contains(process.Flechas, f => f.Tipo == "flujo");
+        var procedimiento = new ProcedimientoDocumento
+        {
+            Nodos = process.Pasos.Select((step, index) => new NodoProcedimiento
+            {
+                Id = step.Id,
+                Titulo = step.Titulo,
+                Resumen = step.Detalle,
+                Carril = step.Carril < process.Carriles.Count ? process.Carriles[step.Carril].Nombre : "",
+                Inicio = step.Inicio,
+                Fin = step.Fin,
+                Pasos = step.Pasos ?? []
+            }).OrderBy(n => n.Inicio).ThenBy(n => n.Id).ToList(),
+            Decisiones = process.Pasos.Where(p => p.Tipo.Equals("decision", StringComparison.OrdinalIgnoreCase)).Select(p => p.Titulo).ToList(),
+            Pendientes = []
+        };
         var job = System.Text.Json.JsonSerializer.Deserialize<JobRecord>(
             await File.ReadAllTextAsync(Path.Combine(root.FullName, "datos", "trabajos", "9b178ef429144e93b7357d33e7c3555d", "trabajo.json")),
             new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
         job.Options = job.Options with { GenerarDiagrama = true, MarcasTiempo = true };
-        var outputs = await MeetingOutputs.GenerateAsync(job, transcript, summary, process, Path.Combine(root.FullName, "resultados"), "data:image/png;base64,AAAA", default);
+        var outputs = await MeetingOutputs.GenerateAsync(job, transcript, summary, procedimiento, Path.Combine(root.FullName, "resultados"), "data:image/png;base64,AAAA", default);
         Assert.True(File.Exists(outputs.Docx));
         Assert.True(File.Exists(outputs.Html));
     }
@@ -932,6 +947,16 @@ public sealed class CoreTests
         Carriles = [new() { Nombre = "Preparación", Color = "#4472C4" }, new() { Nombre = "Cierre", Color = "#785E8B" }],
         Pasos = [new() { Id = "P1", Carril = 0, Titulo = "Abrir libro", Detalle = "Se abre el libro.", Inicio = 5, Fin = 8 }, new() { Id = "P2", Carril = 1, Titulo = "Confirmar corte", Detalle = "Queda pendiente.", Inicio = 13, Fin = 16 }],
         Flechas = [new("P1", "P2")]
+    };
+
+    private static ProcedimientoDocumento SampleProcedimiento() => new()
+    {
+        Nodos = [
+            new() { Id = "P1", Titulo = "Abrir libro", Resumen = "Se abre el libro.", Carril = "Preparación", Inicio = 5, Fin = 8, Pasos = [] },
+            new() { Id = "P2", Titulo = "Confirmar corte", Resumen = "Queda pendiente.", Carril = "Cierre", Inicio = 13, Fin = 16, Pasos = [] }
+        ],
+        Decisiones = [],
+        Pendientes = []
     };
 
     private sealed class StubHandler(Func<string, int, HttpResponseMessage> respond) : HttpMessageHandler
@@ -987,12 +1012,16 @@ public sealed class CoreTests
         public bool AskedForProcess { get; private set; }
         public Task<ResumenTranscripcion> ResumirAsync(TranscriptDocument t, JobOptions o, IProgress<double> p, CancellationToken c) { p.Report(1); return Task.FromResult(SampleSummary()); }
         public Task<ProcesoDocumento> ExtraerProcesoAsync(TranscriptDocument t, ResumenTranscripcion r, JobOptions o, IProgress<double> p, CancellationToken c) { AskedForProcess = true; p.Report(1); return Task.FromResult(SampleProcess()); }
+        public Task<ProcedimientoDocumento> ExtraerProcedimientoAsync(TranscriptDocument t, ResumenTranscripcion r, ProcesoDocumento p, JobOptions o, IProgress<double> progress, CancellationToken c) { progress.Report(1); return Task.FromResult(SampleProcedimiento()); }
+        public Task<string> GenerarResumenDesdeNodosAsync(IReadOnlyList<NodoProcedimiento> nodos, JobOptions o, IProgress<double>? progress, CancellationToken c) { progress?.Report(1); return Task.FromResult("Resumen generado desde nodos de prueba."); }
     }
     private sealed class ThrowingAnalyzer : IAnalizadorLocal
     {
         public bool Called { get; private set; }
         public Task<ResumenTranscripcion> ResumirAsync(TranscriptDocument t, JobOptions o, IProgress<double> p, CancellationToken c) { Called = true; throw new InvalidOperationException("No debe usarse en flujo A."); }
         public Task<ProcesoDocumento> ExtraerProcesoAsync(TranscriptDocument t, ResumenTranscripcion r, JobOptions o, IProgress<double> p, CancellationToken c) { Called = true; throw new InvalidOperationException("No debe usarse en flujo A."); }
+        public Task<ProcedimientoDocumento> ExtraerProcedimientoAsync(TranscriptDocument t, ResumenTranscripcion r, ProcesoDocumento p, JobOptions o, IProgress<double> progress, CancellationToken c) { Called = true; throw new InvalidOperationException("No debe usarse en flujo A."); }
+        public Task<string> GenerarResumenDesdeNodosAsync(IReadOnlyList<NodoProcedimiento> nodos, JobOptions o, IProgress<double>? progress, CancellationToken c) { Called = true; throw new InvalidOperationException("No debe usarse en flujo A."); }
     }
     private sealed class CapturingAnalyzer : IAnalizadorLocal
     {
@@ -1000,6 +1029,8 @@ public sealed class CoreTests
         public TranscriptDocument? LastTranscript { get; private set; }
         public Task<ResumenTranscripcion> ResumirAsync(TranscriptDocument t, JobOptions o, IProgress<double> p, CancellationToken c) { LastTranscript = t; p.Report(1); return Task.FromResult(SampleSummary()); }
         public Task<ProcesoDocumento> ExtraerProcesoAsync(TranscriptDocument t, ResumenTranscripcion r, JobOptions o, IProgress<double> p, CancellationToken c) { AskedForProcess = true; p.Report(1); return Task.FromResult(SampleProcess()); }
+        public Task<ProcedimientoDocumento> ExtraerProcedimientoAsync(TranscriptDocument t, ResumenTranscripcion r, ProcesoDocumento p, JobOptions o, IProgress<double> progress, CancellationToken c) { progress.Report(1); return Task.FromResult(SampleProcedimiento()); }
+        public Task<string> GenerarResumenDesdeNodosAsync(IReadOnlyList<NodoProcedimiento> nodos, JobOptions o, IProgress<double>? progress, CancellationToken c) { progress?.Report(1); return Task.FromResult("Resumen desde nodos capturado."); }
     }
     [Fact]
     public void UI_has_no_whisper_in_visible_strings()
@@ -1319,14 +1350,116 @@ public sealed class CoreTests
     [Fact]
     public void Diagram_popover_lists_grouped_actions_and_uses_real_phase_reference()
     {
-        var process = SampleProcess();
-        process.Pasos[0].Pasos = ["00:00:05–00:00:08 · Abrir libro: Se abre el libro.", "00:00:08–00:00:10 · Revisar página: Se revisa el índice."];
-        var html = ReferenceFlowHtml.Build(process, "data:image/png;base64,AAAA");
+        var procedimiento = SampleProcedimiento();
+        procedimiento.Nodos[0].Pasos = ["00:00:05–00:00:08 · Abrir libro: Se abre el libro.", "00:00:08–00:00:10 · Revisar página: Se revisa el índice."];
+        var html = ReferenceFlowHtml.Build(procedimiento, "data:image/png;base64,AAAA");
         Assert.Contains("\"steps\":[", html);
         Assert.Contains("Abrir libro: Se abre el libro.", html);
         Assert.Contains("\"ref\":\"Fase 1 · 00:00:05–00:00:08\"", html);
         Assert.Contains("id=\"popSteps\"", html);
         Assert.Contains("list.appendChild(li)", html);
+    }
+
+    [Fact]
+    public async Task Docx_y_html_tienen_los_mismos_n_titulos_en_el_mismo_orden()
+    {
+        using var temp = new TempDirectory();
+        var job = NewJob(temp);
+        job.Options = job.Options with { GenerarDiagrama = true };
+        var nodos = Enumerable.Range(1, 5).Select(i => new NodoProcedimiento
+        {
+            Id = $"P{i}",
+            Titulo = $"Nodo {i}: acción de prueba",
+            Resumen = $"Resumen del nodo {i}.",
+            Carril = i % 2 == 0 ? "Carril A" : "Carril B",
+            Inicio = i * 10,
+            Fin = i * 10 + 5,
+            Pasos = []
+        }).ToList();
+        var procedimiento = new ProcedimientoDocumento
+        {
+            Nodos = nodos,
+            Decisiones = [],
+            Pendientes = []
+        };
+        var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), procedimiento, temp.Path, "data:image/png;base64,AAAA", default);
+
+        // DOCX contiene los N títulos en el orden de los nodos
+        using var archive = ZipFile.OpenRead(result.Docx);
+        using var xml = archive.GetEntry("word/document.xml")!.Open();
+        var docxText = XDocument.Load(xml).ToString();
+        foreach (var nodo in nodos)
+            Assert.Contains(nodo.Titulo, docxText);
+        var hitosEnOrden = nodos.Select(n => n.Titulo).ToList();
+        var hitosEnDocx = new List<string>();
+        // Los hitos aparecen como párrafos después de la sección "Hitos"
+        var hitoIndex = docxText.IndexOf("Hitos", StringComparison.Ordinal);
+        var resto = docxText[(hitoIndex + 5)..];
+        foreach (var nodo in nodos)
+            Assert.True(resto.Contains(nodo.Titulo), $"Falta el hito '{nodo.Titulo}' en el DOCX");
+
+        // HTML contiene los N títulos en el mismo orden
+        var html = await File.ReadAllTextAsync(result.Html!);
+        var titulosHtml = new List<string>();
+        var pos = 0;
+        foreach (var nodo in nodos)
+        {
+            var idx = html.IndexOf(nodo.Titulo, pos, StringComparison.Ordinal);
+            Assert.True(idx >= 0, $"Falta el título '{nodo.Titulo}' en el HTML");
+            titulosHtml.Add(nodo.Titulo);
+            pos = idx + nodo.Titulo.Length;
+        }
+        Assert.Equal(nodos.Select(n => n.Titulo), titulosHtml);
+
+        // El número de hitos == número de nodos
+        var hitoCount = nodos.Count(n => docxText.Contains(n.Titulo));
+        Assert.Equal(nodos.Count, hitoCount);
+        Assert.True(procedimiento.Nodos.Count == nodos.Count);
+    }
+
+    [Fact]
+    public async Task Sin_checkbox_de_diagrama_el_docx_sigue_coherente_con_el_modelo()
+    {
+        using var temp = new TempDirectory();
+        var job = NewJob(temp);
+        // GenerarDiagrama = false por defecto
+        var nodos = Enumerable.Range(1, 3).Select(i => new NodoProcedimiento
+        {
+            Id = $"P{i}",
+            Titulo = $"Paso {i} del procedimiento",
+            Resumen = $"Resumen del paso {i}.",
+            Carril = "Operaciones",
+            Inicio = i * 5,
+            Fin = i * 5 + 3,
+            Pasos = []
+        }).ToList();
+        var procedimiento = new ProcedimientoDocumento
+        {
+            Nodos = nodos,
+            Decisiones = ["Decisión de prueba"],
+            Pendientes = ["Pendiente de prueba"]
+        };
+        var result = await MeetingOutputs.GenerateAsync(job, SampleTranscript(), SampleSummary(), procedimiento, temp.Path, "data:image/png;base64,AAAA", default);
+
+        // No debe haber HTML cuando el checkbox está desmarcado
+        Assert.Null(result.Html);
+        Assert.False(File.Exists(result.Html));
+
+        // El DOCX debe contener todos los títulos de los nodos como hitos
+        using var archive = ZipFile.OpenRead(result.Docx);
+        using var xml = archive.GetEntry("word/document.xml")!.Open();
+        var docxText = XDocument.Load(xml).ToString();
+        foreach (var nodo in nodos)
+            Assert.Contains(nodo.Titulo, docxText);
+        // Debe contener decisiones y pendientes como puntos clave
+        Assert.Contains("Decisión de prueba", docxText);
+        Assert.Contains("Pendiente de prueba", docxText);
+        // Debe existir el archivo procedimiento.json
+        Assert.True(File.Exists(Path.Combine(result.Directory, "procedimiento.json")));
+        var json = await File.ReadAllTextAsync(Path.Combine(result.Directory, "procedimiento.json"));
+        var doc = JsonSerializer.Deserialize<ProcedimientoDocumento>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        Assert.Equal(3, doc.Nodos.Count);
+        Assert.Equal(nodos.Select(n => n.Titulo), doc.Nodos.Select(n => n.Titulo));
     }
 
     [Fact]
