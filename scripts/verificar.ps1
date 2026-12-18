@@ -9,16 +9,16 @@ Copy-Item -Path 'src\Sonr.App\worker\*.py' -Destination 'worker' -Force
 $bundleDirectory = 'artefactos'
 $bundle = Join-Path $bundleDirectory 'recursos_portables.zip'
 New-Item -ItemType Directory -Force -Path $bundleDirectory | Out-Null
-$sourceLatest = (Get-ChildItem runtime,modelos,herramientas,worker -Recurse -File |
+$sourceLatest = (Get-ChildItem runtime,modelos\whisper,herramientas,worker -Recurse -File |
     Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc
 if (-not (Test-Path -LiteralPath $bundle) -or
     (Get-Item -LiteralPath $bundle).LastWriteTimeUtc -lt $sourceLatest) {
-    Write-Host 'Empaquetando Whisper, llama.cpp, Python y FFmpeg…'
+    Write-Host 'Empaquetando motor de transcripción, llama.cpp, Python y FFmpeg…'
     if (Test-Path -LiteralPath $bundle) {
         $previousBundle = Join-Path $env:TEMP ('sonr-bundle-anterior-' + [Guid]::NewGuid().ToString('N') + '.zip')
         Move-Item -LiteralPath $bundle -Destination $previousBundle
     }
-    tar.exe --options zip:compression=store -a -cf $bundle runtime modelos herramientas worker
+    tar.exe --options zip:compression=store -a -cf $bundle runtime modelos\whisper herramientas worker
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo crear el paquete portable.' }
 }
 
@@ -95,7 +95,13 @@ if (-not (Select-String -LiteralPath 'src\Sonr.Core\LocalLlmAnalyzer.cs' -Patter
 $parakeet = Get-ChildItem modelos,worker,runtime -Recurse -ErrorAction SilentlyContinue |
     Where-Object Name -match 'parakeet|sherpa'
 if ($parakeet) { throw 'Parakeet o Sherpa-ONNX siguen presentes en los recursos portables.' }
-$bundledGguf = @(Get-ChildItem modelos -Recurse -File -Filter '*.gguf' -ErrorAction SilentlyContinue)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$bundleZip = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $root $bundle))
+try {
+    $bundledGguf = @($bundleZip.Entries | Where-Object { $_.FullName -match '\.gguf$' })
+} finally {
+    $bundleZip.Dispose()
+}
 if ($bundledGguf.Count -gt 0) { throw 'El portable no debe incluir modelos GGUF de lenguaje.' }
 
 Write-Host 'Verificación completa: pruebas, publicación autocontenida, integrantes internos e icono.'

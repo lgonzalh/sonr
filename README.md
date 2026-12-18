@@ -5,7 +5,7 @@ Aplicación portable para Windows x64 que transcribe reuniones localmente y reda
 ## Uso
 
 1. Ejecute `aplicacion_exe\sonr.exe`. No requiere instalación ni conexión.
-2. Agregue videos o audios. El perfil único es **Máxima fidelidad (Whisper large-v3-turbo)**.
+2. Agregue videos o audios. El perfil único es **Máxima fidelidad (modelo de transcripción local)**.
    Antes, descargue externamente un modelo de lenguaje `.gguf` con plantilla de instrucciones, pulse **Elegir carpeta…** y espere a que **Validación del modelo escogido** llegue al 100 %.
 3. **Marcas de tiempo** está desactivado por defecto y decide si TXT y los hitos del DOCX muestran horas.
 4. **Diagrama de proceso** está desactivado por defecto. Actívelo solo cuando la reunión explique un procedimiento.
@@ -25,7 +25,7 @@ No se guardan en esa carpeta archivos de análisis, hashes, revisión, bitácora
 
 ## Portable
 
-`aplicacion_exe` contiene exclusivamente `sonr.exe`. El ejecutable incorpora .NET, FFmpeg, Python, Whisper large-v3-turbo, `llama-server.exe` y `llama-cli.exe`, pero no incluye modelos de lenguaje. Los GGUF se descargan externamente, nunca desde Sonr, y pueden residir en cualquier carpeta local. Si el ejecutable se copia solo a otra ubicación, la primera ejecución prepara sus componentes y después permite escoger la carpeta de modelos.
+`aplicacion_exe` contiene exclusivamente `sonr.exe`. El ejecutable incorpora .NET, FFmpeg, Python, el motor de transcripción local, `llama-server.exe`, pero no incluye modelos de lenguaje. Los GGUF se descargan externamente, nunca desde Sonr, y pueden residir en cualquier carpeta local. Si el ejecutable se copia solo a otra ubicación, la primera ejecución prepara sus componentes y después permite escoger la carpeta de modelos.
 
 La validación del modelo es obligatoria antes de habilitar Iniciar. Comprueba el GGUF, carga el modelo, genera un resumen y un diagrama de prueba, valida su contenido y construye TXT, DOCX y HTML temporales. La barra muestra el porcentaje exacto por hitos: 5, 10, 30, 5, 30, 10, 5 y 5 por ciento. El certificado queda ligado al archivo, `llama-server.exe` y los esquemas vigentes.
 
