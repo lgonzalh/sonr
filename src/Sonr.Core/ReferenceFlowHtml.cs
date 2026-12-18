@@ -8,7 +8,7 @@ namespace Sonr.Core;
 /// <summary>Usa exactamente el visor SVG de los diagramas de referencia y solo inyecta sus datos.</summary>
 public static class ReferenceFlowHtml
 {
-    private static readonly string[] Colors = ["#4472C4", "#E4C700", "#785E8B", "#2F7D6D"];
+    private static readonly string[] Colors = ["#4472C4", "#E4C700", "#785E8B", "#2F7D6D", "#C0504D"];
 
     public static string Build(ProcesoDocumento process, string faviconDataUri)
     {
@@ -28,6 +28,8 @@ public static class ReferenceFlowHtml
         }).ToList();
         var laneRows = new int[lanes.Count];
         var boxes = new List<object>();
+        var phaseById = process.Pasos.Select((step, index) => (step.Id, Phase: index + 1))
+            .GroupBy(x => x.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Phase, StringComparer.Ordinal);
         var lastRow = 132;
         for (var laneIndex = 0; laneIndex < lanes.Count; laneIndex++)
         {
@@ -41,14 +43,16 @@ public static class ReferenceFlowHtml
                 var lines = new List<string> { Short(step.Titulo, 32) };
                 if (step.Lineas is { Count: > 0 } && !string.IsNullOrWhiteSpace(step.Lineas[0]))
                     lines.Add(Short(step.Lineas[0], 38));
+                var phase = phaseById.TryGetValue(step.Id, out var phaseNumber) ? phaseNumber : 1;
                 var box = new Dictionary<string, object?>
                 {
                     ["id"] = step.Id,
                     ["lane"] = laneIndex,
                     ["row"] = row,
                     ["lines"] = lines,
-                    ["ref"] = $"FASE {laneIndex + 1} · {TimeText.Clock(step.Inicio)}–{TimeText.Clock(step.Fin)}",
+                    ["ref"] = $"Fase {phase} · {TimeText.Clock(step.Inicio)}–{TimeText.Clock(step.Fin)}",
                     ["detail"] = string.IsNullOrWhiteSpace(step.Detalle) ? step.Titulo : step.Detalle,
+                    ["steps"] = step.Pasos?.Where(p => !string.IsNullOrWhiteSpace(p)).ToList() ?? [],
                     ["actor"] = lanes[laneIndex].name
                 };
                 if (step.Tipo.Equals("decision", StringComparison.OrdinalIgnoreCase)) box["shape"] = "decision";
@@ -66,7 +70,7 @@ public static class ReferenceFlowHtml
         var config = new
         {
             title = "Flujo de proceso · " + process.Titulo,
-            subtitle = "Fuente: transcripción local · Clic en un paso para leer su alcance, condiciones y controles",
+            subtitle = "Fuente: transcripción local · Clic en un paso para leer el resumen y las acciones agrupadas",
             pngName = "flujo-proceso.png",
             table = new { x = 36, y = 84, w = Math.Max(1100, lanes.Count * 410), headerH = 25, bottom = lastRow + 125 },
             boxWidth = 224,

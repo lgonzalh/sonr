@@ -1035,13 +1035,13 @@ public sealed class CoreTests
     {
         var analyzerType = typeof(LlamaLocalAnalyzer);
         var flags = BindingFlags.Static | BindingFlags.NonPublic;
-        var schemaNames = new[] { "BlockSchema", "TitleShortenSchema", "FinalParagraphSchema", "ValidationActionsSchema", "BuildSummarySchema" };
+        var schemaNames = new[] { "BlockSchema", "TitleShortenSchema", "NodeRedactionSchema", "FinalParagraphSchema", "ValidationActionsSchema", "BuildSummarySchema" };
         foreach (var name in schemaNames)
         {
             var method = analyzerType.GetMethod(name, flags)!;
             var args = name switch
             {
-                "TitleShortenSchema" => new object[] { 2 },
+                "TitleShortenSchema" or "NodeRedactionSchema" => new object[] { 2 },
                 "BuildSummarySchema" => new object[] { 500, 4, 200 },
                 _ => Array.Empty<object>()
             };
@@ -1122,18 +1122,13 @@ public sealed class CoreTests
         var transcript = new TranscriptDocument { DurationSeconds = 100 };
         var actions = new List<LlamaLocalAnalyzer.AccionBloque>
         {
-            new() { Titulo = "Acción cuatro", Detalle = "Detalle cuatro", Inicio = 40, Fin = 50, Actor = "Cuarto" },
-            new() { Titulo = "Acción uno", Detalle = "Detalle uno", Inicio = 5, Fin = 10, Actor = "Primero" },
-            new() { Titulo = "Acción tres", Detalle = "Detalle tres", Inicio = 30, Fin = 40, Actor = "Tercero" },
-            new() { Titulo = "Acción dos", Detalle = "Detalle dos", Inicio = 15, Fin = 20, Actor = "Segundo" }
+            new() { Titulo = "Revisar acción cuatro", Detalle = "Validar detalle cuatro en SAP", Inicio = 40, Fin = 50, Actor = "Cuarto" },
+            new() { Titulo = "Revisar acción uno", Detalle = "Validar detalle uno en SAP", Inicio = 5, Fin = 10, Actor = "Primero" },
+            new() { Titulo = "Revisar acción tres", Detalle = "Validar detalle tres en SAP", Inicio = 30, Fin = 40, Actor = "Tercero" },
+            new() { Titulo = "Revisar acción dos", Detalle = "Si procede, validar detalle dos en SAP", Inicio = 15, Fin = 20, Actor = "Segundo" }
         };
-        var shortened = actions.OrderBy(a => a.Inicio).Select((a, i) => new LlamaLocalAnalyzer.TitleShortenItem
-        {
-            TituloCorto = i == 1 ? "Un título bastante más largo que treinta caracteres" : $"Paso {i + 1}",
-            EsDecision = i == 1
-        }).ToList();
         var method = typeof(LlamaLocalAnalyzer).GetMethod("BuildProcessFromActions", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var process = (ProcesoDocumento)method.Invoke(null, [actions, shortened, transcript])!;
+        var process = (ProcesoDocumento)method.Invoke(null, [actions, transcript])!;
         Assert.True(process.EsProceso);
         Assert.Equal(4, process.Carriles.Count);
         Assert.Equal(4, process.Pasos.Count);
@@ -1143,6 +1138,195 @@ public sealed class CoreTests
         Assert.All(process.Pasos, p => Assert.True(p.Titulo.Length <= 30));
         Assert.Equal(3, process.Flechas.Count);
         Assert.All(process.Flechas, f => Assert.Equal("flujo", f.Tipo));
+    }
+
+    [Fact]
+    public void Process_builder_consolidates_many_actions_into_few_general_lanes_and_nodes()
+    {
+        var segments = new List<TranscriptSegment>();
+        var actions = new List<LlamaLocalAnalyzer.AccionBloque>();
+        string[] lanes = ["Finanzas", "Tesorería", "Soporte"];
+        for (var i = 0; i < 60; i++)
+        {
+            var letters = "bcdfghjklmnpqrstvwxyz";
+            var unique = $"q{letters[i / letters.Length]}{letters[i % letters.Length]}rtarea";
+            var start = i * 6;
+            var end = start + 5;
+            var title = $"{unique} revisar documento";
+            var detail = $"Validar {unique} en el sistema y registrar el resultado.";
+            segments.Add(new TranscriptSegment(start, end, title + ". " + detail));
+            actions.Add(new LlamaLocalAnalyzer.AccionBloque
+            {
+                Titulo = title, Detalle = detail, Inicio = 999, Fin = 999,
+                Actor = lanes[i % lanes.Length], Sistema = i % 2 == 0 ? "SAP" : "Excel"
+            });
+        }
+        var transcript = new TranscriptDocument { DurationSeconds = 360, Segments = segments };
+        var method = typeof(LlamaLocalAnalyzer).GetMethod("BuildProcessFromActions", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var process = (ProcesoDocumento)method.Invoke(null, [actions, transcript])!;
+        Assert.True(process.EsProceso);
+        Assert.InRange(process.Carriles.Count, 3, 5);
+        Assert.InRange(process.Pasos.Count, 6, 14);
+        Assert.Equal(60, process.Pasos.Sum(p => p.Pasos.Count));
+        Assert.All(process.Pasos, p =>
+        {
+            Assert.True(p.Inicio < p.Fin);
+            Assert.InRange(p.Inicio, 0, transcript.DurationSeconds);
+            Assert.InRange(p.Fin, 0, transcript.DurationSeconds);
+            Assert.NotEmpty(p.Pasos);
+            Assert.True(p.Titulo.Length <= 30);
+        });
+        Assert.DoesNotContain(process.Carriles, c => new[] { "usuario", "persona", "sistema" }.Contains(c.Nombre, StringComparer.OrdinalIgnoreCase));
+        var byId = process.Pasos.ToDictionary(p => p.Id);
+        Assert.All(process.Flechas, f => Assert.Equal(byId[f.Desde].Carril == byId[f.Hasta].Carril ? "secuencia" : "flujo", f.Tipo));
+    }
+
+    [Fact]
+    public void Process_builder_discards_social_and_meaningless_actions_and_avoids_person_names()
+    {
+        var transcript = new TranscriptDocument
+        {
+            DurationSeconds = 90,
+            Segments =
+            [
+                new(0, 5, "Buenos días, cómo estás, nos vemos el fin de semana."),
+                new(10, 20, "Revisar factura en SAP y registrar el pago."),
+                new(25, 35, "Validar contrato en Excel y guardar el archivo."),
+                new(40, 50, "Confirmar cartola en SAP y registrar el cierre."),
+                new(55, 65, "Tema pendiente y nota breve."),
+                new(70, 80, "No se identifican acciones en este comentario.")
+            ]
+        };
+        var actions = new List<LlamaLocalAnalyzer.AccionBloque>
+        {
+            new() { Titulo = "Saludar", Detalle = "Buenos días, cómo estás y nos vemos el fin de semana.", Inicio = 0, Fin = 5, Actor = "Usuario", Sistema = "Sistema" },
+            new() { Titulo = "Comentar", Detalle = "No se identifican acciones en este comentario.", Inicio = 70, Fin = 80, Actor = "Persona", Sistema = "Sistema" },
+            new() { Titulo = "Tema pendiente", Detalle = "Nota breve", Inicio = 55, Fin = 65, Actor = "Usuario", Sistema = "Sistema" },
+            new() { Titulo = "Revisar factura", Detalle = "Revisar factura en SAP y registrar el pago.", Inicio = 10, Fin = 20, Actor = "Dayana Rodríguez", Sistema = "SAP" },
+            new() { Titulo = "Validar contrato", Detalle = "Validar contrato en Excel y guardar el archivo.", Inicio = 25, Fin = 35, Actor = "Juan Pérez", Sistema = "Excel" },
+            new() { Titulo = "Confirmar cartola", Detalle = "Confirmar cartola en SAP y registrar el cierre.", Inicio = 40, Fin = 50, Actor = "María Gómez", Sistema = "SAP" }
+        };
+        var method = typeof(LlamaLocalAnalyzer).GetMethod("BuildProcessFromActions", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var process = (ProcesoDocumento)method.Invoke(null, [actions, transcript])!;
+        Assert.True(process.EsProceso);
+        Assert.Equal(3, process.Pasos.Sum(p => p.Pasos.Count));
+        Assert.DoesNotContain(process.Pasos, p => p.Titulo.Contains("Saludar", StringComparison.OrdinalIgnoreCase) ||
+            p.Detalle.Contains("nota breve", StringComparison.OrdinalIgnoreCase) ||
+            p.Pasos.Any(x => x.Contains("fin de semana", StringComparison.OrdinalIgnoreCase)));
+        Assert.DoesNotContain(process.Carriles, c =>
+            new[] { "usuario", "persona", "sistema", "Dayana", "Rodríguez", "Juan", "Pérez", "María", "Gómez" }
+                .Any(name => c.Nombre.Contains(name, StringComparison.OrdinalIgnoreCase)));
+        Assert.Contains(process.Carriles, c => c.Nombre == "SAP");
+        Assert.Contains(process.Carriles, c => c.Nombre == "Excel");
+    }
+
+    [Fact]
+    public void Relevance_filters_blocks_and_actions_and_cleans_document_summary()
+    {
+        var type = typeof(LlamaLocalAnalyzer);
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var blockMethod = type.GetMethod("IsRelevantBlock", flags)!;
+        var actionMethod = type.GetMethod("IsRelevantAction", flags)!;
+        Assert.False((bool)blockMethod.Invoke(null, [new LlamaLocalAnalyzer.BloqueResultado { Relevante = false, Resumen = "Revisar factura en SAP." }])!);
+        Assert.False((bool)blockMethod.Invoke(null, [new LlamaLocalAnalyzer.BloqueResultado { Relevante = true, Resumen = "Buenos días, nos vemos el fin de semana." }])!);
+        Assert.False((bool)blockMethod.Invoke(null, [new LlamaLocalAnalyzer.BloqueResultado { Relevante = true, Resumen = "No se identifican acciones en este bloque." }])!);
+        Assert.True((bool)blockMethod.Invoke(null, [new LlamaLocalAnalyzer.BloqueResultado { Relevante = true, Resumen = "Revisar factura en SAP y registrar el pago." }])!);
+        Assert.False((bool)actionMethod.Invoke(null, [new LlamaLocalAnalyzer.AccionBloque { Titulo = "Saludar", Detalle = "Buenos días, qué tal el fin de semana." }])!);
+        Assert.False((bool)actionMethod.Invoke(null, [new LlamaLocalAnalyzer.AccionBloque { Titulo = "No se identifican acciones", Detalle = "Comentario breve." }])!);
+        Assert.False((bool)actionMethod.Invoke(null, [new LlamaLocalAnalyzer.AccionBloque { Titulo = "Tema pendiente", Detalle = "Nota breve." }])!);
+        Assert.True((bool)actionMethod.Invoke(null, [new LlamaLocalAnalyzer.AccionBloque { Titulo = "Revisar factura", Detalle = "Validar el pago en SAP." }])!);
+    }
+
+    [Fact]
+    public async Task Process_redaction_uses_model_for_node_and_keeps_real_action_steps_and_times()
+    {
+        using var temp = new TempDirectory();
+        var paths = new AppPaths(Path.Combine(temp.Path, "app"));
+        paths.EnsureCreated();
+        var model = Path.Combine(temp.Path, "modelo.gguf");
+        File.WriteAllText(model, "GGUF");
+        var calls = 0;
+        var handler = new StubHandler((body, _) =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                return ChatResponse("""
+                    {"relevante":true,"resumen":"Se abre el libro y se revisa el índice.","acciones":[{"titulo":"Abrir libro","detalle":"Abrir el libro y revisar el índice.","inicio":50,"fin":60,"actor":"Dayana Rodríguez","sistema":"Excel","segmentos":[0]}],"pendientes":[]}
+                    """, "stop", 200, 60);
+            }
+            Assert.Contains("Redacta estos nodos", body);
+            return ChatResponse("""{"nodos":[{"titulo":"Abrir y revisar libro","resumen":"Se abre el libro y se revisa el índice."}]}""", "stop", 120, 40);
+        });
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:1234/") };
+        var analyzer = new LlamaLocalAnalyzer(paths, modelPath: model, fixedClient: client);
+        var transcript = new TranscriptDocument
+        {
+            DurationSeconds = 20,
+            Segments = [new(0, 4, "Abrir el libro y revisar el índice."), new(5, 9, "Guardar el archivo en Excel.")]
+        };
+        var process = await analyzer.ExtraerProcesoAsync(transcript, SampleSummary(), new JobOptions(), new Progress<double>(), default);
+        Assert.Equal(2, calls);
+        Assert.True(process.EsProceso);
+        Assert.Single(process.Pasos);
+        var step = process.Pasos[0];
+        Assert.Equal("Abrir y revisar libro", step.Titulo);
+        Assert.Equal(0, step.Inicio);
+        Assert.Equal(4, step.Fin);
+        Assert.Contains(step.Pasos, p => p.Contains("Abrir libro", StringComparison.Ordinal));
+        Assert.DoesNotContain(process.Carriles, c => c.Nombre.Contains("Dayana", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Process_redaction_failure_falls_back_per_node_and_logs_without_cancelling_diagram()
+    {
+        using var temp = new TempDirectory();
+        var paths = new AppPaths(Path.Combine(temp.Path, "app"));
+        paths.EnsureCreated();
+        var model = Path.Combine(temp.Path, "modelo.gguf");
+        File.WriteAllText(model, "GGUF");
+        var calls = 0;
+        var handler = new StubHandler((_, _) =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                return ChatResponse("""
+                    {"relevante":true,"resumen":"Se abre el libro y se revisa el índice.","acciones":[{"titulo":"Abrir libro","detalle":"Abrir el libro y revisar el índice.","inicio":0,"fin":4,"actor":"Finanzas","sistema":"Excel","segmentos":[0]}],"pendientes":[]}
+                    """, "stop", 200, 60);
+            }
+            return ChatResponse("respuesta sin json", "stop", 120, 20);
+        });
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:1234/") };
+        var analyzer = new LlamaLocalAnalyzer(paths, modelPath: model, fixedClient: client);
+        var transcript = new TranscriptDocument
+        {
+            DurationSeconds = 20,
+            Segments = [new(0, 4, "Abrir el libro y revisar el índice."), new(5, 9, "Guardar el archivo en Excel.")]
+        };
+        var process = await analyzer.ExtraerProcesoAsync(transcript, SampleSummary(), new JobOptions(), new Progress<double>(), default);
+        Assert.True(process.EsProceso);
+        Assert.Single(process.Pasos);
+        Assert.Contains("Abrir", process.Pasos[0].Titulo);
+        Assert.NotEmpty(process.Pasos[0].Pasos);
+        var logs = Directory.GetFiles(paths.LogsDirectory, "llm-*.txt");
+        Assert.NotEmpty(logs);
+        var logText = string.Join("\n", logs.Select(File.ReadAllText));
+        Assert.Contains("redaccion de nodos", logText);
+        Assert.Contains("título extractivo", logText);
+    }
+
+    [Fact]
+    public void Diagram_popover_lists_grouped_actions_and_uses_real_phase_reference()
+    {
+        var process = SampleProcess();
+        process.Pasos[0].Pasos = ["00:00:05–00:00:08 · Abrir libro: Se abre el libro.", "00:00:08–00:00:10 · Revisar página: Se revisa el índice."];
+        var html = ReferenceFlowHtml.Build(process, "data:image/png;base64,AAAA");
+        Assert.Contains("\"steps\":[", html);
+        Assert.Contains("Abrir libro: Se abre el libro.", html);
+        Assert.Contains("\"ref\":\"Fase 1 · 00:00:05–00:00:08\"", html);
+        Assert.Contains("id=\"popSteps\"", html);
+        Assert.Contains("list.appendChild(li)", html);
     }
 
     [Fact]
