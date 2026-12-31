@@ -1,7 +1,9 @@
 using System.IO.Compression;
+using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Linq;
 using Sonr.Core;
 
 namespace Sonr.App;
@@ -14,7 +16,7 @@ internal static class PortableResources
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes(MagicText);
 
     public static bool NeedsExtraction(AppPaths paths) =>
-        ReadBundleInfo() is not null && !ExternalResourcesAvailable(paths) && !ExtractionIsCurrent(paths);
+        ReadBundleInfo() is not null && !ExternalResourcesAvailable(paths).GetAwaiter().GetResult() && !ExtractionIsCurrent(paths);
 
     public static void Extract(AppPaths paths, IProgress<int> progress)
     {
@@ -74,12 +76,84 @@ internal static class PortableResources
                 Directory.Delete(directory, true);
     }
 
-    private static bool ExternalResourcesAvailable(AppPaths paths) =>
-        File.Exists(Path.Combine(paths.ModelsDirectory, "whisper", "model.bin")) &&
-        File.Exists(Path.Combine(paths.ToolsDirectory, "llama", "llama-server.exe")) &&
-        File.Exists(Path.Combine(paths.RuntimeDirectory, "python", "python.exe")) &&
-        File.Exists(Path.Combine(paths.ToolsDirectory, "ffmpeg.exe")) &&
-        File.Exists(Path.Combine(paths.BaseDirectory, "worker", "transcribir.py"));
+    private static async Task<bool> ExternalResourcesAvailable(AppPaths paths)
+    {
+        bool whisperAvailable = File.Exists(Path.Combine(paths.ModelsDirectory, "whisper", "model.bin"));
+        bool llmAvailable = File.Exists(Path.Combine(paths.ModelsDirectory, "llm", "Qwen3.5-2B-Q4_K_M.gguf"));
+        bool llamaAvailable = File.Exists(Path.Combine(paths.ToolsDirectory, "llama", "llama-server.exe"));
+        bool pythonAvailable = File.Exists(Path.Combine(paths.RuntimeDirectory, "python", "python.exe"));
+        bool ffmpegAvailable = File.Exists(Path.Combine(paths.ToolsDirectory, "ffmpeg.exe"));
+        bool workerAvailable = File.Exists(Path.Combine(paths.BaseDirectory, "worker", "transcribir.py"));
+
+        if (!whisperAvailable)
+        {
+            Console.WriteLine("Descargando modelo whisper...");
+            await PortableResources.DownloadResourceAsync(
+                "https://github.com/lgonzalh/sonr/releases/download/models-v1/model.bin",
+                Path.Combine(paths.ModelsDirectory, "whisper", "model.bin"),
+                null);
+        }
+        if (!llmAvailable)
+        {
+            Console.WriteLine("Descargando modelo LLM...");
+            await PortableResources.DownloadResourceAsync(
+                "https://github.com/lgonzalh/sonr/releases/download/models-v1/Qwen3.5-2B-Q4_K_M.gguf",
+                Path.Combine(paths.ModelsDirectory, "llm", "Qwen3.5-2B-Q4_K_M.gguf"),
+                null);
+        }
+
+        return whisperAvailable && llmAvailable && llamaAvailable && pythonAvailable && ffmpegAvailable && workerAvailable;
+    }
+
+    public static async Task DownloadResource(string url, string destination, IProgress<int>? progress)
+    {
+    var tempPath = destination + ".tmp";
+    try
+    {
+        using var client = new HttpClient();
+            client.DefaultRequestHeaders.Add("Accept-Encoding", "identity");
+
+            using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+            response.EnsureSuccessStatusCode();
+            long totalBytes = response.Content.Headers.ContentLength ?? 0;
+            long downloaded = 0;
+
+            var stream = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
+            using var file = new FileStream(tempPath, FileMode.Create, FileAccess.Write);
+
+            using var reader = new BufferedStream(stream);
+            using var writer = new BufferedStream(file, 8192);
+            byte[] buffer = new byte[8192];
+            int read;
+
+            while ((read = reader.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                writer.Write(buffer, 0, read);
+                downloaded += read;
+                int percent = totalBytes > 0 ? (int)(downloaded * 100.0 / totalBytes) : 0;
+                if (progress != null)
+                {
+                    progress.Report(percent);
+                }
+            }
+
+            File.Move(tempPath, destination, true);
+        }
+        catch
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+            throw;
+        }
+    }
+
+    public static async Task DownloadResourceAsync(string url, string destination, IProgress<int>? progress)
+    {
+        var task = DownloadResource(url, destination, progress);
+        await task;
+    }
 
     private static bool ExtractionIsCurrent(AppPaths paths)
     {
@@ -87,6 +161,7 @@ internal static class PortableResources
         var info = ReadBundleInfo();
         return info is not null && File.Exists(marker) && File.ReadAllText(marker) == info.Stamp() &&
             File.Exists(Path.Combine(paths.ModelsDirectory, "whisper", "model.bin")) &&
+            File.Exists(Path.Combine(paths.ModelsDirectory, "llm", "Qwen3.5-2B-Q4_K_M.gguf")) &&
             File.Exists(Path.Combine(paths.RuntimeDirectory, "python", "python.exe"));
     }
 
