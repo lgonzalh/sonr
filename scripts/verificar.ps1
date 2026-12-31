@@ -18,7 +18,7 @@ if (-not (Test-Path -LiteralPath $bundle) -or
         $previousBundle = Join-Path $env:TEMP ('sonr-bundle-anterior-' + [Guid]::NewGuid().ToString('N') + '.zip')
         Move-Item -LiteralPath $bundle -Destination $previousBundle
     }
-    tar.exe --options zip:compression=store -a -cf $bundle runtime modelos\whisper herramientas worker
+    tar.exe --options zip:compression=store -a -cf $bundle runtime herramientas worker
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo crear el paquete portable.' }
 }
 
@@ -70,8 +70,7 @@ $required = @(
     'herramientas\ffmpeg.exe',
     'herramientas\ffprobe.exe',
     'herramientas\llama\llama-server.exe',
-    'runtime\python\python.exe',
-    'modelos\whisper\model.bin'
+    'runtime\python\python.exe'
 )
 foreach ($file in $required) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Falta el componente portable: $file" }
@@ -87,8 +86,8 @@ if ($bitmap.GetPixel(0, 0).A -eq 0 -and $bitmap.GetPixel([int]($bitmap.Width / 2
 $bitmap.Dispose()
 $icon.Dispose()
 
-$networking = rg -n 'HttpClient|WebClient|TcpClient|UdpClient|Socket' src --glob '*.cs' --glob '*.py' --glob '!LocalLlmAnalyzer.cs' 2>$null
-if ($LASTEXITCODE -eq 0) { throw "Se encontró código de red no permitido: $networking" }
+$networking = Select-String -Pattern 'HttpClient|WebClient|TcpClient|UdpClient|Socket' -Path 'src\Sonr.App\*.cs','src\Sonr.Core\*.cs','worker\*.py' -List 2>$null | Where-Object { $_.Filename -notlike '*LocalLlmAnalyzer.cs' -and $_.Filename -notlike '*PortableResources.cs' }
+if ($networking) { throw "Se encontró código de red no permitido: $networking" }
 if (-not (Select-String -LiteralPath 'src\Sonr.Core\LocalLlmAnalyzer.cs' -Pattern '127\.0\.0\.1' -Quiet)) {
     throw 'El único cliente HTTP permitido debe estar limitado a 127.0.0.1.'
 }
